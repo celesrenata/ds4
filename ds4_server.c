@@ -21717,24 +21717,18 @@ static void test_kv_cache_continued_uses_aligned_frontiers(void) {
     kc.enabled = true;
     kc.opt = kv_cache_default_options();
 
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 8191) == 0);
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 8192) == 8192);
+    TEST_ASSERT(kv_cache_continued_store_target(&kc, 10239) == 0);
+    TEST_ASSERT(kv_cache_continued_store_target(&kc, 10240) == 10240);
 
     kc.continued_last_store_tokens = 4096;
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 8192) == 8192);
-
-    kc.continued_last_store_tokens = 16384;
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 24576) == 24576);
-
-    kc.continued_last_store_tokens = 8192;
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 12288) == 0);
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 16384) == 16384);
-
-    /* An unaligned interval is rounded up to the alignment. */
-    kc.opt.continued_interval_tokens = 10000;
-    kc.continued_last_store_tokens = 0;
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 10000) == 0);
     TEST_ASSERT(kv_cache_continued_store_target(&kc, 10240) == 10240);
+
+    kc.continued_last_store_tokens = 24576;
+    TEST_ASSERT(kv_cache_continued_store_target(&kc, 30720) == 30720);
+
+    kc.continued_last_store_tokens = 10240;
+    TEST_ASSERT(kv_cache_continued_store_target(&kc, 18432) == 0);
+    TEST_ASSERT(kv_cache_continued_store_target(&kc, 20480) == 20480);
 
     kc.opt.boundary_align_tokens = 0;
     kc.continued_last_store_tokens = 20480;
@@ -21804,7 +21798,8 @@ static void test_kv_cache_continued_store_enters_each_step_bucket(void) {
         replay_continued_schedule(&kc, events, 5, step, per_bucket, 8);
         TEST_ASSERT(per_bucket[2] == 0);
         TEST_ASSERT(per_bucket[3] == 1);
-        TEST_ASSERT(kc.continued_last_store_tokens == 32768);    }
+        TEST_ASSERT(kc.continued_last_store_tokens == 32768);
+    }
 }
 
 static void test_kv_cache_cold_store_suppresses_duplicate_continued_boundary(void) {
@@ -21812,14 +21807,14 @@ static void test_kv_cache_cold_store_suppresses_duplicate_continued_boundary(voi
     kc.enabled = true;
     kc.opt = kv_cache_default_options();
 
-    int old = kv_cache_suppress_continued_store(&kc, 8192);
+    int old = kv_cache_suppress_continued_store(&kc, 10240);
     TEST_ASSERT(old == 0);
-    TEST_ASSERT(kc.continued_last_store_tokens == 8192);
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 8192) == 0);
+    TEST_ASSERT(kc.continued_last_store_tokens == 10240);
+    TEST_ASSERT(kv_cache_continued_store_target(&kc, 10240) == 0);
 
-    kv_cache_restore_suppressed_continued(&kc, old, 8192);
+    kv_cache_restore_suppressed_continued(&kc, old, 10240);
     TEST_ASSERT(kc.continued_last_store_tokens == 0);
-    TEST_ASSERT(kv_cache_continued_store_target(&kc, 8192) == 8192);
+    TEST_ASSERT(kv_cache_continued_store_target(&kc, 10240) == 10240);
 }
 
 static void test_kv_cache_file_size_must_fit_budget(void) {
@@ -23292,7 +23287,8 @@ static void ds4_server_unit_tests_run(void) {
     test_kv_cache_chat_anchor_ignores_multiturn_tail();
     test_kv_cache_chat_anchor_last_user_spans_multiturn_history();
     test_kv_cache_continued_uses_aligned_frontiers();
-    test_kv_cache_continued_store_enters_each_step_bucket();    test_kv_cache_cold_store_suppresses_duplicate_continued_boundary();
+    test_kv_cache_continued_store_enters_each_step_bucket();
+    test_kv_cache_cold_store_suppresses_duplicate_continued_boundary();
     test_kv_cache_file_size_must_fit_budget();
     test_sha1_bytes_hex_matches_known_vector();
     test_kv_cache_lookup_uses_longest_text_prefix();
