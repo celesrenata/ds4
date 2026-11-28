@@ -1235,7 +1235,7 @@ static inline void dsv41_coherent_store4(device float *p, float4 v) {
     dsv41_coherent_store(p + 2, v.z); dsv41_coherent_store(p + 3, v.w);
 }
 
-template<short NR0 = 2, bool COHERENT = false>
+template<short NR0 = 2, bool COHERENT = false, typename WT4 = half4>
 static inline void dsv4_hc_rms_norm_mix_body(
         constant ds4_metal_args_hc_norm_mix & args,
         device const char  * x,
@@ -1287,10 +1287,10 @@ static inline void dsv4_hc_rms_norm_mix_body(
     const int nb = args.n/NB;
     const int r0 = tgpig.x*NR0;
 
-    device const half4 * ax4[NR0];
+    device const WT4 * ax4[NR0];
     FOR_UNROLL (short row = 0; row < NR0; ++row) {
-        ax4[row] = (device const half4 *)
-            (weight + (uint64_t)(r0 + row)*(uint64_t)n*sizeof(half));
+        ax4[row] = (device const WT4 *)
+            (weight + (uint64_t)(r0 + row)*(uint64_t)n*(sizeof(WT4)/4));
     }
 
     float sumf_mv[NR0] = { 0.f };
@@ -1306,7 +1306,7 @@ static inline void dsv4_hc_rms_norm_mix_body(
         }
 
         FOR_UNROLL (short row = 0; row < NR0; row++) {
-            device const half4 * xb4 = ax4[row] + (ib*NB + il*NF)/4;
+            device const WT4 * xb4 = ax4[row] + (ib*NB + il*NF)/4;
 
             float sumq = 0.f;
             FOR_UNROLL (short i = 0; i < NF4; ++i) {
@@ -1360,39 +1360,15 @@ kernel void kernel_dsv4_hc_rms_norm_mix_f16(
 // arithmetic, one virtual 256-thread slice of its 1024-thread reduction
 // each); everyone counts itself in and the last arrival runs the split and
 // the norm.
-template<short NR0>
-static inline void dsv41_hc_block_input_body(
-        constant ds4_metal_args_hc_norm_mix & args,
+// Shared pieces of the V4.1 HC block-input kernels (moved verbatim).
+static inline void dsv41_hc_collapse_slice(
         constant ds4_metal_args_dsv4_hc_split_weighted_sum_norm & split_args,
-        device const char  * x,
-        device const char  * weight,
-        device       char  * mix,
-        device const float * hc_scale,
-        device const float * hc_base,
-        device       char  * split,
-        device       char  * collapse_dst,
-        device const char  * norm_weight,
-        device       char  * norm_dst,
-        device const float * pre_w,
-        device atomic_uint * completion,
-        threadgroup  char  * shmem,
-        uint3  tgpig,
-        ushort tiisg,
-        ushort sgitg) {
+        device const char * x, device const float * pre_w, device float4 * dst4,
+        device float * partials, uint v, uint n4, ushort tiisg, ushort sgitg) {
     constexpr short NSG = 8;
     constexpr short NW  = N_SIMDWIDTH;
-    constexpr short VSLICES = 1024 / (NSG * NW);
-    const uint groups = ((uint)args.out_dim + NR0 - 1) / NR0;
-    const uint n_embd = uint(split_args.n_embd);
-    const uint n4 = n_embd >> 2;
-    device float * partials = (device float *)((device uint *)completion + 1);
-    device float4 * dst4 = (device float4 *)collapse_dst;
-    if (tgpig.x < groups) {
-        dsv4_hc_rms_norm_mix_body<NR0, true>(args, x, weight, mix, shmem, tgpig, tiisg, sgitg);
-    } else {
         // one virtual 256-thread slice of the weighted sum: the per-lane walk
         // and the partial sums of the single-threadgroup kernel
-        const uint v = tgpig.x - groups;
         device const float4 * x0 = (device const float4 *)(x + 0 * split_args.nb_x1);
         device const float4 * x1 = (device const float4 *)(x + 1 * split_args.nb_x1);
         device const float4 * x2 = (device const float4 *)(x + 2 * split_args.nb_x1);
@@ -1413,18 +1389,21 @@ static inline void dsv41_hc_block_input_body(
         if (tiisg == 0) {
             dsv41_coherent_store(partials + sgitg + NSG * v, sumf);
         }
-    }
-
-    threadgroup float * flag = (threadgroup float *)shmem;   /* the mix shmem is dead now */
-    atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
-    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
-    if (tiisg == 0 && sgitg == 0) {
-        const uint old = atomic_fetch_add_explicit(completion, 1u, memory_order_relaxed);
-        flag[0] = old + 1u == groups + VSLICES ? 1.0f : 0.0f;
-    }
-    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
-    if (flag[0] == 0.0f) return;
-    atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    
+}
+static inline void dsv41_hc_block_input_finish(
+        constant ds4_metal_args_dsv4_hc_split_weighted_sum_norm & split_args,
+        device       char  * mix,
+        device const float * hc_scale,
+        device const float * hc_base,
+        device       char  * split,
+        device       char  * collapse_dst,
+        device const char  * norm_weight,
+        device       char  * norm_dst,
+        device atomic_uint * completion,
+        device float * partials, uint n_embd, uint n4, ushort tiisg, ushort sgitg) {
+    constexpr short NSG = 8;
+    constexpr short NW  = N_SIMDWIDTH;
     // the continuation, on the last threadgroup
     device const float * mixes = (device const float *)mix;
     device       float * out = (device float *)split;
@@ -1489,6 +1468,51 @@ static inline void dsv41_hc_block_input_body(
         atomic_store_explicit(completion, 0u, memory_order_relaxed);
     }
 }
+template<short NR0, typename WT4 = half4>
+static inline void dsv41_hc_block_input_body(
+        constant ds4_metal_args_hc_norm_mix & args,
+        constant ds4_metal_args_dsv4_hc_split_weighted_sum_norm & split_args,
+        device const char  * x,
+        device const char  * weight,
+        device       char  * mix,
+        device const float * hc_scale,
+        device const float * hc_base,
+        device       char  * split,
+        device       char  * collapse_dst,
+        device const char  * norm_weight,
+        device       char  * norm_dst,
+        device const float * pre_w,
+        device atomic_uint * completion,
+        threadgroup  char  * shmem,
+        uint3  tgpig,
+        ushort tiisg,
+        ushort sgitg) {
+    constexpr short NSG = 8;
+    constexpr short NW  = N_SIMDWIDTH;
+    constexpr short VSLICES = 1024 / (NSG * NW);
+    const uint groups = ((uint)args.out_dim + NR0 - 1) / NR0;
+    const uint n_embd = uint(split_args.n_embd);
+    const uint n4 = n_embd >> 2;
+    device float * partials = (device float *)((device uint *)completion + 1);
+    device float4 * dst4 = (device float4 *)collapse_dst;
+    if (tgpig.x < groups) {
+        dsv4_hc_rms_norm_mix_body<NR0, true, WT4>(args, x, weight, mix, shmem, tgpig, tiisg, sgitg);
+    } else {
+        dsv41_hc_collapse_slice(split_args, x, pre_w, dst4, partials, tgpig.x - groups, n4, tiisg, sgitg);
+    }
+    threadgroup float * flag = (threadgroup float *)shmem;   /* the mix shmem is dead now */
+    atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+    if (tiisg == 0 && sgitg == 0) {
+        const uint old = atomic_fetch_add_explicit(completion, 1u, memory_order_relaxed);
+        flag[0] = old + 1u == groups + VSLICES ? 1.0f : 0.0f;
+    }
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+    if (flag[0] == 0.0f) return;
+    atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    dsv41_hc_block_input_finish(split_args, mix, hc_scale, hc_base, split, collapse_dst, norm_weight, norm_dst,
+                                completion, partials, n_embd, n4, tiisg, sgitg);
+}
 
 kernel void kernel_dsv41_hc_block_input(
         constant ds4_metal_args_hc_norm_mix & args,
@@ -1520,6 +1544,39 @@ kernel void kernel_dsv41_hc_block_input(
     pre_w += (ulong)row * pre_stride;
     completion += row * 64u;
     dsv41_hc_block_input_body<2>(args, split_args, x, weight, mix, hc_scale, hc_base, split, collapse_dst, norm_weight, norm_dst, pre_w, completion, shmem, tgpig, tiisg, sgitg);
+}
+/* F32 hc_fn weights (GSQ-RCO Coder keeps the original precision): the same
+ * arithmetic as kernel_mul_mv_f32_f32_4 (nsg 8, nr0 2) behind kernel_rms_norm_f32_4. */
+kernel void kernel_dsv41_hc_block_input_f32(
+        constant ds4_metal_args_hc_norm_mix & args,
+        constant ds4_metal_args_dsv4_hc_split_weighted_sum_norm & split_args,
+        device const char  * x,
+        device const char  * weight,
+        device       char  * mix,
+        device const float * hc_scale,
+        device const float * hc_base,
+        device       char  * split,
+        device       char  * collapse_dst,
+        device const char  * norm_weight,
+        device       char  * norm_dst,
+        device const float * pre_w,
+        device atomic_uint * completion,
+        constant uint      & pre_stride,
+        threadgroup  char  * shmem [[threadgroup(0)]],
+        uint3  tgpig [[threadgroup_position_in_grid]],
+        ushort tiisg [[thread_index_in_simdgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    // grid row = activation row; each row has its own completion count and partials
+    const uint row = tgpig.y;
+    const uint mix_hc = (uint)split_args.mix_hc, n_embd = (uint)split_args.n_embd;
+    x += (ulong)row * (ulong)args.n * sizeof(float);
+    mix += (ulong)row * mix_hc * sizeof(float);
+    split += (ulong)row * mix_hc * sizeof(float);
+    collapse_dst += (ulong)row * n_embd * sizeof(float);
+    norm_dst += (ulong)row * n_embd * sizeof(float);
+    pre_w += (ulong)row * pre_stride;
+    completion += row * 64u;
+    dsv41_hc_block_input_body<2, float4>(args, split_args, x, weight, mix, hc_scale, hc_base, split, collapse_dst, norm_weight, norm_dst, pre_w, completion, shmem, tgpig, tiisg, sgitg);
 }
 
 // M5 specialization: pack two exact NR0=2 HC-mix producer groups into one
