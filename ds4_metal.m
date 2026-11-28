@@ -46321,6 +46321,123 @@ int ds4_gpu_routed_moe_one_tensor(
     return 1;
 }
 
+/* GSQ-RCO Coder small batches (2..8 tokens, e.g. DSpark verification):
+ * routed experts grouped by expert so each distinct expert is read once
+ * (metal/moe.metal kernel_ds4_grp_*). Returns -1 when not applicable. */
+static const char *ds4_gpu_grp_suffix(uint32_t type) {
+    switch (type) {
+    case DS4_METAL_TENSOR_IQ1_M:   return "iq1_m";
+    case DS4_METAL_TENSOR_IQ2_XS:  return "iq2_xs";
+    case DS4_METAL_TENSOR_IQ2_XXS: return "iq2_xxs";
+    default:                       return NULL;
+    }
+}
+static int ds4_gpu_routed_moe_grouped_small(
+        ds4_gpu_tensor *out, ds4_gpu_tensor *mid, ds4_gpu_tensor *experts,
+        const void *model_map, uint64_t model_size,
+        uint64_t gate_offset, uint64_t up_offset, uint64_t down_offset,
+        uint32_t gate_type, uint32_t down_type,
+        uint64_t gate_expert_bytes, uint64_t gate_row_bytes,
+        uint64_t down_expert_bytes, uint64_t down_row_bytes,
+        uint32_t in_dim, uint32_t mid_dim, uint32_t out_dim,
+        const ds4_gpu_tensor *selected, const ds4_gpu_tensor *weights,
+        uint32_t n_total_expert, uint32_t n_used, float clamp,
+        const ds4_gpu_tensor *x, uint32_t n_tokens) {
+    const char *gs = ds4_gpu_grp_suffix(gate_type), *ds = ds4_gpu_grp_suffix(down_type);
+    if (!gs || !ds || n_tokens < 2 || n_tokens > 8 || g_quality_mode || g_ssd_streaming_mode ||
+        g_tp_split_world > 1 || n_total_expert > 1024 || n_used == 0 || n_used > 8 ||
+        (in_dim % 256u) || (mid_dim % 256u) || ds4_gpu_mul_mm_id_map0_name(n_used) == NULL ||
+        getenv("DS4_METAL_DISABLE_CODER_GROUPED_MOE")) {
+        static bool once;
+        if (!once && getenv("DS4_METAL_GRP_DEBUG") && n_tokens >= 2 && n_tokens <= 8) {
+            once = true;
+            fprintf(stderr, "ds4: grouped MoE rejected: gate=%u down=%u tokens=%u quality=%d stream=%d tp=%d used=%u\n",
+                    gate_type, down_type, n_tokens, g_quality_mode, (int)g_ssd_streaming_mode, (int)g_tp_split_world, n_used);
+        }
+        return -1;
+    }
+    if (!g_initialized && !ds4_gpu_init()) return 0;
+    {
+        static bool once;
+        if (!once && getenv("DS4_METAL_GRP_DEBUG")) { once = true; fprintf(stderr, "ds4: grouped MoE active (tokens=%u)\n", n_tokens); }
+    }
+    const uint64_t pairs = (uint64_t)n_tokens * n_used;
+    if (ds4_gpu_tensor_bytes(mid) < pairs * mid_dim * 4u || ds4_gpu_tensor_bytes(experts) < pairs * out_dim * 4u ||
+        ds4_gpu_tensor_bytes(out) < (uint64_t)n_tokens * out_dim * 4u ||
+        ds4_gpu_tensor_bytes(x) < (uint64_t)n_tokens * in_dim * 4u) {
+        static bool once;
+        if (!once && getenv("DS4_METAL_GRP_DEBUG")) {
+            once = true;
+            fprintf(stderr, "ds4: grouped MoE skipped: mid=%llu experts=%llu out=%llu x=%llu (tokens=%u)\n",
+                (unsigned long long)ds4_gpu_tensor_bytes(mid), (unsigned long long)(experts ? ds4_gpu_tensor_bytes(experts) : 0),
+                (unsigned long long)ds4_gpu_tensor_bytes(out), (unsigned long long)ds4_gpu_tensor_bytes(x), n_tokens);
+        }
+        return -1;
+    }
+    @autoreleasepool {
+        char name[96];
+        snprintf(name, sizeof(name), "kernel_ds4_grp_pair_swiglu_%s", gs);
+        id<MTLComputePipelineState> pair_pipe = ds4_gpu_get_pipeline(name);
+        snprintf(name, sizeof(name), "kernel_ds4_grp_down_%s", ds);
+        id<MTLComputePipelineState> down_pipe = ds4_gpu_get_pipeline(name);
+        id<MTLComputePipelineState> sum_pipe = ds4_gpu_get_pipeline("kernel_ds4_grp_sum");
+        id<MTLComputePipelineState> map_pipe = ds4_gpu_get_pipeline(ds4_gpu_mul_mm_id_map0_name(n_used));
+        if (!pair_pipe || !down_pipe || !sum_pipe || !map_pipe) return -1;
+        const uint64_t gate_bytes = (uint64_t)n_total_expert * gate_expert_bytes;
+        const uint64_t down_bytes = (uint64_t)n_total_expert * down_expert_bytes;
+        uint64_t gi = 0, ui = 0, di = 0;
+        id<MTLBuffer> gbuf = ds4_gpu_wrap_model_range(model_map, model_size, gate_offset, gate_bytes, &gi);
+        id<MTLBuffer> ubuf = ds4_gpu_wrap_model_range(model_map, model_size, up_offset, gate_bytes, &ui);
+        id<MTLBuffer> dbuf = ds4_gpu_wrap_model_range(model_map, model_size, down_offset, down_bytes, &di);
+        if (!gbuf || !ubuf || !dbuf) return 0;
+        ds4_gpu_mul_mm_id_map_args map_args =
+            ds4_gpu_make_mul_mm_id_map_args(in_dim, n_total_expert, 1, n_used, n_tokens);
+        ds4_gpu_mul_mm_id_args mm_args =
+            ds4_gpu_make_mul_mm_id_args(in_dim, mid_dim, n_total_expert, gate_row_bytes, gate_expert_bytes,
+                                        1, n_used, n_tokens);
+        int owned = 0;
+        id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
+        if (!cb) return 0;
+        if (!ds4_gpu_encode_mul_mm_id_map(cb, map_pipe, &map_args, &mm_args,
+                                          ds4_gpu_tensor_buffer(selected), ds4_gpu_tensor_offset(selected))) return 0;
+        const NSUInteger tpe_bytes = (NSUInteger)n_total_expert * sizeof(int32_t);
+        struct { uint32_t in_dim, out_rows, n_tokens, n_used; uint64_t row_bytes, expert_bytes; float clamp; } a1 =
+            {in_dim, mid_dim, n_tokens, n_used, gate_row_bytes, gate_expert_bytes, clamp},
+            a2 = {mid_dim, out_dim, n_tokens, n_used, down_row_bytes, down_expert_bytes, clamp};
+        id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+        [enc setComputePipelineState:pair_pipe];
+        [enc setBytes:&a1 length:sizeof(a1) atIndex:0];
+        [enc setBuffer:gbuf offset:(NSUInteger)gi atIndex:1];
+        [enc setBuffer:ubuf offset:(NSUInteger)ui atIndex:2];
+        [enc setBuffer:ds4_gpu_tensor_buffer(x) offset:ds4_gpu_tensor_offset(x) atIndex:3];
+        [enc setBuffer:g_moe_id_map_buffer offset:0 atIndex:4];
+        [enc setBuffer:g_moe_id_map_buffer offset:tpe_bytes atIndex:5];
+        [enc setBuffer:ds4_gpu_tensor_buffer(weights) offset:ds4_gpu_tensor_offset(weights) atIndex:6];
+        [enc setBuffer:ds4_gpu_tensor_buffer(mid) offset:ds4_gpu_tensor_offset(mid) atIndex:7];
+        [enc dispatchThreadgroups:MTLSizeMake((mid_dim + 3u) / 4u, 1, n_total_expert)
+             threadsPerThreadgroup:MTLSizeMake(32, 2, 1)];
+        ds4_gpu_end_compute_encoder(cb, enc);
+        enc = ds4_gpu_compute_encoder(cb);
+        [enc setComputePipelineState:down_pipe];
+        [enc setBytes:&a2 length:sizeof(a2) atIndex:0];
+        [enc setBuffer:dbuf offset:(NSUInteger)di atIndex:1];
+        [enc setBuffer:ds4_gpu_tensor_buffer(mid) offset:ds4_gpu_tensor_offset(mid) atIndex:2];
+        [enc setBuffer:g_moe_id_map_buffer offset:0 atIndex:3];
+        [enc setBuffer:g_moe_id_map_buffer offset:tpe_bytes atIndex:4];
+        [enc setBuffer:ds4_gpu_tensor_buffer(experts) offset:ds4_gpu_tensor_offset(experts) atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake((out_dim + 3u) / 4u, 1, n_total_expert)
+             threadsPerThreadgroup:MTLSizeMake(32, 2, 1)];
+        ds4_gpu_end_compute_encoder(cb, enc);
+        enc = ds4_gpu_compute_encoder(cb);
+        [enc setComputePipelineState:sum_pipe];
+        [enc setBytes:&a2 length:sizeof(a2) atIndex:0];
+        [enc setBuffer:ds4_gpu_tensor_buffer(experts) offset:ds4_gpu_tensor_offset(experts) atIndex:1];
+        [enc setBuffer:ds4_gpu_tensor_buffer(out) offset:ds4_gpu_tensor_offset(out) atIndex:2];
+        [enc dispatchThreads:MTLSizeMake(out_dim, n_tokens, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        ds4_gpu_end_compute_encoder(cb, enc);
+        return ds4_gpu_finish_command_buffer(cb, owned, "Coder grouped small-batch MoE") ? 1 : 0;
+    }
+}
 int ds4_gpu_routed_moe_batch_tensor(
         ds4_gpu_tensor       *out,
         ds4_gpu_tensor       *gate,
@@ -46352,6 +46469,17 @@ int ds4_gpu_routed_moe_batch_tensor(
         bool                   *mid_is_f16,
         bool                    force_resident) {
     if (!g_initialized && !ds4_gpu_init()) return 0;
+    {
+        const int grouped = ds4_gpu_routed_moe_grouped_small(out, mid, experts, model_map, model_size,
+            gate_offset, up_offset, down_offset, gate_type, down_type, gate_expert_bytes, gate_row_bytes,
+            down_expert_bytes, down_row_bytes, expert_in_dim, expert_mid_dim, out_dim, selected, weights,
+            n_total_expert, n_expert, clamp, x, n_tokens);
+        if (grouped >= 0) {
+            if (mid_is_f16) *mid_is_f16 = false;
+            (void)layer_index; (void)force_resident; (void)gate; (void)up;
+            return grouped;
+        }
+    }
     /* TP sharding (see ds4_gpu_routed_moe_one_tensor): bind from the owned
      * expert range and rebase ids in the kernels. */
     uint32_t first_expert = 0;
