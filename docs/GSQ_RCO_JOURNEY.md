@@ -34,3 +34,34 @@ Command: `gguf-tools/deepseek41_inspect_coder.py /Users/celes/ai/models/deepseek
 ## Metadata mismatch with the fork's V4.1 loader
 Fork loader (`ds4.c` ~3791, 7567-7631, 42650-42658) expects HF-style keys: `deepseek41.num_hidden_layers`, `n_routed_experts`, `engram.encoding = e4m3_e8m0_32_row264`, `engram.rows`, `engram.primes`, `engram.multipliers`, `engram.compressed_vocab_size`, `engram.pad_id`, `engram.layer_ids`. Coder uses llama.cpp-style keys: `block_count`, `expert_count`, `ple.layers`, `ple.layer_multipliers`, `ple.head_offsets`, `ple.head_vocab_sizes`, `engram.token_map`, `engram.pad_token_id`.
 Candidate lossless mapping (to prove in T5 by hash tests): primes[48] = `ple.head_vocab_sizes`; multipliers = `ple.layer_multipliers` (8 = 2 layers x 4); layer_ids = `ple.layers`; pad_id = `engram.pad_token_id`; compressed_vocab_size = max(token_map)+1; rows[layer] = sum of that layer's head vocab sizes (head_offsets give each head's base row). Not yet verified against the fork's hash code.
+
+## 2025-11-28 Production state (corrects earlier assumption)
+- Running mastermind (pid 42889) is **not Q1**. It is `/nix/store/81pvwdqp...-ds4-unstable-2026-11-21-fork-q1-metal-upstream-ed0accc/bin/ds4-server -m /Users/celes/ai/models/ds4/DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix.gguf --ssd-streaming --ssd-streaming-cache-experts 70GB --power 100 --threads 18 --host 127.0.0.1 --port 8085 --ctx 163840 --batched-session 1 --kv-disk-dir /Users/celes/ai/kv-cache/deepseek-v4.1-flash-1017 --kv-disk-space-mb 245760`. Binary revision `ed0accc` (branch q1-metal-upstream).
+- The Q1 file exists at `/Users/celes/ai/models/ds4/DeepSeek-V4.1-Flash-1017-Q1.gguf` but is not what is served.
+- Memory at that moment: 80 GiB wired, about 6 GiB free, server footprint 73 GB, swap 2.36/4 GB used, `iogpu.wired_limit_mb=120000` (already raised by someone; not changed by me). **No GPU inference of the Coder can run while the production server is up.**
+
+## 2025-11-28 Metadata and Engram equivalence (proven)
+- Coder Engram hash metadata equals the fork's byte for byte: multipliers == `ple.layer_multipliers`, primes == `ple.head_vocab_sizes`, token_map equal, pad id 2 == token_map[2], per-layer rows [384006168, 384016682] == sums of head vocab sizes, head offsets cumulative. The existing `ds4_engram_hash` applies unchanged; the Coder's single table is the fork's two tables concatenated.
+- Tokenizer tokens and merges identical; only `add_bos_token` differs (fork False, Coder True) and the chat template text differs. ds4 renders its own V4.1 prompt; check BOS handling at first inference.
+- `blk.{1,14}.engram_gate` == f32(engram_q_norm * engram_k_norm) of the fork, **bit-exact for all 20480 values in both layers**. The fork kernel only uses that product, so gate + ones vector reproduces it exactly.
+
+## 2025-11-28 Implemented
+- `ds4_engram`: per-table row format; IQ4_NL 144-byte rows decoded exactly as ggml `dequantize_row_iq4_nl` (F32, no BF16 rounding). Tests: synthetic rows past 8 GiB, real rows at 0, 4 GiB and 64 GiB boundaries, layer-14 start, last row; batch path dedup/order; NaN scale rejected. Mutations (nibble order, codebook value, block stride) all killed.
+  - Open: whether the reference (llama.cpp / Maya) rounds Engram values to BF16 before `engram_kv`. Exact F32 chosen; to verify at first-logit parity.
+- Fixed GGUF geometry bugs in `gguf_types`: IQ4_NL was 256/50 (now 32/18), Q8_1 was 32/40 (now 32/36). Geometry test added.
+- Pre-existing fork bug: `tests/test_deepseek41_gguf` did not compile (PF router registration not guarded for DS4_NO_GPU). Fixed.
+- Composite manifest: `gguf-tools/deepseek41_coder_manifest.py` writes a 5.9 MB GGUF header (ds4 V4.1 metadata copied from a ds4 1017 GGUF, each Coder value cross-checked) plus a tensor directory addressing a composite space. `ds4.c` `model_open_composite` maps the header and shards 2-5 MAP_FIXED into one region (no copy); the Engram file is read by path. `tests_verify_coder_manifest.py`: 1044 tensors resolve to their original offsets.
+- Loader: `ds4.variant=gsq-rco-coder` selects a 192-expert V4.1 shape; `engram.encoding=iq4_nl_row144` path in validation, unmap and graph Engram open.
+- `ds4 --cpu --inspect` on the manifest: composite map + metadata validation pass (11 MB peak RSS), then stops at tensor type validation (below). Q1 inspect unchanged.
+
+## 2025-11-28 Remaining type gaps (V4.1 graph accepts only these types)
+| Tensor | V4.1 graph accepts | Coder |
+|---|---|---|
+| token_embd | F16 or Q6_K | Q5_K |
+| attn_output_a/b (grouped kernels) | Q8_0 only | Q5_K |
+| attn_compressor_kv/gate, indexer attn_k/attn_q_b/proj | F16 | BF16 |
+| hc_attn_fn, hc_ffn_fn | F16 | F32 |
+| ffn_gate_inp (router) | F32 | BF16 (exact F32 expansion possible: about 157 MB) |
+| engram_kv, shexp, output | dense quant incl. Q5_K (to verify on Metal paths) | Q5_K |
+| routed experts | IQ1_S, IQ2_XXS gate/up, Q2_K down | IQ1_M, IQ2_XS, IQ2_XXS (incl. down) |
+Converting BF16 or F32 to F16 is lossy and is not allowed by the spec. Exact options: native BF16/F32 kernels, or exact BF16->F32 expansion where an F32 path exists.
