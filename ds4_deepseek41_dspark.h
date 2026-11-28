@@ -297,8 +297,9 @@ static DS4_MAYBE_UNUSED bool ds41_dspark_forward(ds41_dspark *d, const ds4_model
     for (uint32_t row = 0; ok && row < DS41_DRAFT_ROWS; row++) {
         const uint64_t bytes = (uint64_t)DS4_N_EMBD * DS4_N_HC * sizeof(float);
         ds4_gpu_tensor *out = ds4_gpu_tensor_view(b->residual, row * bytes, bytes);
-        ok = out && ds4_gpu_embed_token_hc_tensor(out, target->map, target->size,
-            tw->token_embd->abs_offset, DS4_N_VOCAB, row ? d->weights->noise_token_id : (uint32_t)token,
+        const ds4_tensor *embd = tw->dspark_token_embd ? tw->dspark_token_embd : tw->token_embd;
+        ok = out && embd->type == DS4_TENSOR_F16 && ds4_gpu_embed_token_hc_tensor(out, target->map, target->size,
+            embd->abs_offset, DS4_N_VOCAB, row ? d->weights->noise_token_id : (uint32_t)token,
             DS4_N_EMBD, DS4_N_HC);
         ds4_gpu_tensor_free(out);
     }

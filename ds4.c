@@ -4086,7 +4086,10 @@ static bool support_model_checkpoint_compatible(const ds4_model *m) {
     ds4_str family = {0}, arch = {0};
     const bool has_family = model_get_string(m, "dspark.target_architecture", &family);
     const bool has_arch = model_get_string(m, "general.architecture", &arch);
-    const bool v41 = has_family && ds4_streq(family, "deepseek41") &&
+    /* Older V4.1 DSpark converters omit dspark.target_architecture; the
+     * deepseek41-dspark architecture alone identifies them. A present marker
+     * must still say deepseek41. */
+    const bool v41 = (!has_family || ds4_streq(family, "deepseek41")) &&
                      has_arch && ds4_streq(arch, "deepseek41-dspark");
     if ((DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41) != v41 ||
         (has_family && !v41 && !ds4_streq(family, "deepseek4")) ||
@@ -5556,6 +5559,7 @@ typedef struct {
 
 typedef struct {
     ds4_tensor *token_embd;
+    ds4_tensor *dspark_token_embd; /* optional F16 drafter copy (GSQ-RCO Coder) */
     ds4_tensor *output_hc_base;
     ds4_tensor *output_hc_fn;
     ds4_tensor *output_hc_scale;
@@ -8858,6 +8862,7 @@ static void weights_bind(
 
     if (require_token_embd) {
         w->token_embd = required_tensor(m, "token_embd.weight");
+        w->dspark_token_embd = model_find_tensor(m, "ds4.dspark_token_embd.weight");
     } else {
         w->token_embd = model_find_tensor(m, "token_embd.weight");
     }
@@ -9691,9 +9696,16 @@ static ds4_tensor *dspark_bind_tensor(
         const char         *suffix,
         bool                required) {
     ds4_tensor *t = tensor_by_mtp_stage_suffix(m, stage, suffix);
+    /* Older V4.1 DSpark converters kept the source names: markov_head.embed
+     * and markov_head.head are markov_w1 and markov_w2 (same shape and data). */
+    if (!t && !strcmp(suffix, "markov_head.markov_w1.weight"))
+        t = tensor_by_mtp_stage_suffix(m, stage, "markov_head.embed.weight");
+    if (!t && !strcmp(suffix, "markov_head.markov_w2.weight"))
+        t = tensor_by_mtp_stage_suffix(m, stage, "markov_head.head.weight");
     if (t) {
         dw->present_tensors++;
     } else if (required) {
+        fprintf(stderr, "ds4: DSpark stage %u is missing required tensor %s\n", stage, suffix);
         dw->missing_tensors++;
     }
     return t;
@@ -76344,11 +76356,14 @@ static int ds4_engine_open_internal(ds4_engine **out,
      * open, before any GPU buffer exists, instead of falling into dispatch
      * that does not know these types. */
     {
-        bool has_metal_only = false, quant_embd = false;
+        bool has_metal_only = false, quant_embd = false, drafter_embd = false;
         for (uint64_t i = 0; i < e->model.n_tensors; i++) {
             const ds4_tensor *t = &e->model.tensors[i];
             if (ds4_streq(t->name, "token_embd.weight") && t->type != DS4_TENSOR_F16)
                 quant_embd = true;
+            if (ds4_streq(t->name, "ds4.dspark_token_embd.weight") && t->type == DS4_TENSOR_F16 &&
+                t->ndim == 2 && t->dim[0] == DS4_N_EMBD && t->dim[1] == DS4_N_VOCAB)
+                drafter_embd = true;
             if (t->type == DS4_TENSOR_IQ1_S ||
                 ((t->type == DS4_TENSOR_Q5_K || t->type == DS4_TENSOR_Q6_K) &&
                  t->ndim == 2))
@@ -76368,7 +76383,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
             return 1;
         }
         /* MTP and DSpark drafters borrow the target's F16 embedding rows. */
-        if (quant_embd && opt->mtp_path && opt->mtp_path[0]) {
+        if (quant_embd && !drafter_embd && opt->mtp_path && opt->mtp_path[0]) {
             fprintf(stderr, "ds4: --mtp-model/--dspark need an F16 token embedding in the target GGUF\n");
             ds4_engine_close(e);
             *out = NULL;

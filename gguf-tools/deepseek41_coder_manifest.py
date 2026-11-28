@@ -21,7 +21,8 @@ Lossless normalizations, each checked:
     no BF16 kernels there), and BF16 -> F16 for indexer.attn_q_b, which is
     verified value-exact before it is written.  Nothing is rounded.
 
-Usage: deepseek41_coder_manifest.py CODER_DIR REFERENCE_V41.gguf OUT.gguf
+Usage: deepseek41_coder_manifest.py [--dspark-embd-from F16_EMBD_V41.gguf] CODER_DIR REFERENCE_V41.gguf OUT.gguf
+(--dspark-embd-from adds a 1.3 GB F16 drafter embedding; needs LLAMA_CPP_DIR for gguf-py.)
 """
 import json, os, struct, sys
 import numpy as np
@@ -90,9 +91,15 @@ def fail(msg):
 
 
 def main():
-    if len(sys.argv) != 4:
+    args = sys.argv[1:]
+    dspark_src = None
+    if "--dspark-embd-from" in args:
+        i = args.index("--dspark-embd-from")
+        dspark_src = args[i + 1]
+        del args[i:i + 2]
+    if len(args) != 3:
         sys.exit(__doc__)
-    src, ref_path, out_path = sys.argv[1:]
+    src, ref_path, out_path = args
     src = os.path.abspath(src)
     shard_paths = [os.path.join(src, "IQ2_XXS", "DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-%05d-of-00006.gguf" % i)
                    for i in range(1, 6)]
@@ -268,6 +275,37 @@ def main():
                 else:
                     entries.append((name, dims, ty, pi, off))
     if len(names) != coder["split.tensors.count"]: fail("tensor count mismatch")
+    if dspark_src:
+        # DSpark drafters borrow an F16 token embedding. The target keeps its
+        # own Q5_K table; this copy is read only by the drafter. Source: the
+        # original-precision F16 table of a ds4 1017 GGUF (same base model,
+        # embedding not pruned), checked against the Coder's own table.
+        _, dinf, dds, _, _ = insp.parse(dspark_src)
+        dt = [(n, d, t, o) for n, d, t, o in dinf if n == "token_embd.weight"]
+        if not dt or dt[0][2] != F16 or dt[0][1] != [5120, 129280]:
+            fail("--dspark-embd-from needs an F16 [5120,129280] token_embd")
+        nbytes = 5120 * 129280 * 2
+        with open(dspark_src, "rb") as f:
+            f.seek(dds + dt[0][3])
+            f16 = f.read(nbytes)
+        coder_t = [(pi, off) for pi, pc in enumerate(pieces) for n, d, t, off in pc["infos"] if n == "token_embd.weight"]
+        pi, off = coder_t[0]
+        if os.environ.get("LLAMA_CPP_DIR"):
+            sys.path.insert(0, os.path.join(os.environ["LLAMA_CPP_DIR"], "gguf-py"))
+        emb_rows = np.frombuffer(f16, dtype="<f2").reshape(129280, 5120)[:4096].astype(np.float64)
+        with open(pieces[pi]["path"], "rb") as f:
+            f.seek(pieces[pi]["data"] + off)
+            q5 = f.read(4096 * 5120 // 256 * 176)
+        try:
+            from gguf import quants
+            from gguf.constants import GGMLQuantizationType as Q
+            deq = quants.dequantize(np.frombuffer(q5, np.uint8).reshape(4096, -1), Q.Q5_K).astype(np.float64)
+            rel = float(np.sqrt(((deq - emb_rows) ** 2).mean() / (emb_rows ** 2).mean()))
+            if rel > 0.1: fail(f"F16 embedding does not match the Coder table (rel rms {rel:.3f})")
+            print(f"dspark embedding: Q5_K vs F16 rel rms on 4096 rows = {rel:.4f}")
+        except ImportError:
+            fail("gguf-py is needed to check the drafter embedding: set LLAMA_CPP_DIR")
+        entries.append(("ds4.dspark_token_embd.weight", [5120, 129280], F16, -1, add_blob(f16)))
 
     kv_blob = b"".join(records)
     ncomp = len(pieces)

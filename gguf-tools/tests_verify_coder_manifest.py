@@ -18,6 +18,9 @@ n = 0
 widened = 0
 for name, d, t, rel in inf:
     a = ds + rel; b, _ = I.tensor_bytes(d, t, mp, name)
+    if name == 'ds4.dspark_token_embd.weight':
+        assert t == 1 and a + b <= sz  # drafter-only F16 copy stored in the manifest
+        continue
     if name.endswith('engram_k_norm.weight'):
         assert a + b <= sz
         with open(mp, 'rb') as f: f.seek(a); assert set(struct.unpack('<%df' % (b // 4), f.read(b))) == {1.0}
