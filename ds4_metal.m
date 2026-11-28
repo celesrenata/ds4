@@ -46890,6 +46890,32 @@ int ds4_gpu_routed_moe_batch_tensor(
                     mm_id_mpp_active = true;
                 }
             }
+            /* GSQ-RCO Coder IQ1_M/IQ2_XS gate/up and IQ1_M/IQ2_XS/IQ2_XXS down on
+             * TensorOps: same half operands as the simdgroup kernels, different
+             * accumulation order. DS4_METAL_DISABLE_CODER_MM_ID_MPP=1 keeps them. */
+            static int coder_mpp = -1;
+            if (coder_mpp < 0)
+                coder_mpp = getenv("DS4_METAL_DISABLE_CODER_MM_ID_MPP") == NULL;
+            if (mpp_mask && coder_mpp &&
+                (gate_type == DS4_METAL_TENSOR_IQ1_M || gate_type == DS4_METAL_TENSOR_IQ2_XS)) {
+                id<MTLComputePipelineState> mpp = ds4_gpu_get_mul_mm_id_pipeline(
+                    gate_type == DS4_METAL_TENSOR_IQ1_M ? "kernel_mul_mm_id_iq1_m_f32_mpp" :
+                                                          "kernel_mul_mm_id_iq2_xs_f32_mpp", false);
+                if (mpp) {
+                    if (mpp_mask & 1) gate_mm_pipeline = mpp;
+                    if (mpp_mask & 2) up_mm_pipeline = mpp;
+                }
+            }
+            if ((mpp_mask & 4) && coder_mpp && request_mid_f16 &&
+                (down_type == DS4_METAL_TENSOR_IQ1_M || down_type == DS4_METAL_TENSOR_IQ2_XS ||
+                 (down_type == DS4_METAL_TENSOR_IQ2_XXS && gate_type != DS4_METAL_TENSOR_IQ2_XXS &&
+                  gate_type != DS4_METAL_TENSOR_Q2_K))) {
+                id<MTLComputePipelineState> mpp = ds4_gpu_get_mul_mm_id_pipeline(
+                    down_type == DS4_METAL_TENSOR_IQ1_M ? "kernel_mul_mm_id_iq1_m_f16_mpp" :
+                    down_type == DS4_METAL_TENSOR_IQ2_XS ? "kernel_mul_mm_id_iq2_xs_f16_mpp" :
+                                                           "kernel_mul_mm_id_iq2_xxs_f16_mpp", false);
+                if (mpp) down_mm_pipeline = mpp;
+            }
             if ((mpp_mask & 4) && mxfp4_mpp && request_mid_f16 &&
                 down_type == DS4_METAL_TENSOR_MXFP4) {
                 id<MTLComputePipelineState> mpp =
