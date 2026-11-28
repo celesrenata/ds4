@@ -1893,7 +1893,13 @@ kernel void kernel_glm_q5_K_down_f32(
 static inline float4 ds4_q5_lane4(uint q, uint h, uint bit) {
     return float4(as_type<uchar4>((q & 0x0f0f0f0fu) | (((h >> bit) & 0x01010101u) << 4)));
 }
-template <short NR0>
+/* Same bits as dsv41_bf16 (round to nearest even, non-finite kept). */
+static inline float ds4_q5_bf16_round(float x) {
+    uint bits = as_type<uint>(x);
+    if ((bits & 0x7f800000u) != 0x7f800000u) bits += 0x7fffu + ((bits >> 16u) & 1u);
+    return as_type<float>(bits & 0xffff0000u);
+}
+template <short NR0, bool RB>
 kernel void kernel_ds4_q5_K_mv_f32(
         constant ds4_metal_glm_routed_moe_args &args,
         device const char *down,
@@ -1960,12 +1966,15 @@ kernel void kernel_ds4_q5_K_mv_f32(
     }
     for (short row = 0; row < NR0 && row0 + (uint)row < args.out_dim; row++) {
         const float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0u) out[(uint64_t)token * args.out_dim + row0 + (uint)row] = sum_all;
+        if (tiisg == 0u) out[(uint64_t)token * args.out_dim + row0 + (uint)row] = RB ? ds4_q5_bf16_round(sum_all) : sum_all;
     }
 }
-template [[host_name("kernel_ds4_q5_K_mv_f32_r2")]] kernel decltype(kernel_ds4_q5_K_mv_f32<2>) kernel_ds4_q5_K_mv_f32<2>;
-template [[host_name("kernel_ds4_q5_K_mv_f32_r4")]] kernel decltype(kernel_ds4_q5_K_mv_f32<4>) kernel_ds4_q5_K_mv_f32<4>;
-template [[host_name("kernel_ds4_q5_K_mv_f32_r8")]] kernel decltype(kernel_ds4_q5_K_mv_f32<8>) kernel_ds4_q5_K_mv_f32<8>;
+template [[host_name("kernel_ds4_q5_K_mv_f32_r2")]] kernel decltype(kernel_ds4_q5_K_mv_f32<2, false>) kernel_ds4_q5_K_mv_f32<2, false>;
+template [[host_name("kernel_ds4_q5_K_mv_f32_r2_bf16")]] kernel decltype(kernel_ds4_q5_K_mv_f32<2, true>) kernel_ds4_q5_K_mv_f32<2, true>;
+template [[host_name("kernel_ds4_q5_K_mv_f32_r4")]] kernel decltype(kernel_ds4_q5_K_mv_f32<4, false>) kernel_ds4_q5_K_mv_f32<4, false>;
+template [[host_name("kernel_ds4_q5_K_mv_f32_r4_bf16")]] kernel decltype(kernel_ds4_q5_K_mv_f32<4, true>) kernel_ds4_q5_K_mv_f32<4, true>;
+template [[host_name("kernel_ds4_q5_K_mv_f32_r8")]] kernel decltype(kernel_ds4_q5_K_mv_f32<8, false>) kernel_ds4_q5_K_mv_f32<8, false>;
+template [[host_name("kernel_ds4_q5_K_mv_f32_r8_bf16")]] kernel decltype(kernel_ds4_q5_K_mv_f32<8, true>) kernel_ds4_q5_K_mv_f32<8, true>;
 kernel void kernel_glm_q2_K_down_f32(
         constant ds4_metal_glm_routed_moe_args &args,
         device const char *down,
@@ -10816,6 +10825,68 @@ kernel void kernel_ds4_one_down_sum_par(
         out[row0 + tiisg] = s + (args.has_add ? add_in[row0 + tiisg] : 0.f);
     }
 }
+/* K2 variant balanced for 2304-wide down rows (72 blocks of 32): one simdgroup
+ * per selected expert, its 32 lanes split into 4 groups of 8, each group owning
+ * NRG rows, so every lane runs exactly mid_dim / 256 iterations (no tail lanes).
+ * Rows per threadgroup = 4 * NRG; slot partials summed in slot order. */
+template <typename Q, short NRG>
+kernel void kernel_ds4_one_down_sum_bal(
+        constant ds4_one_args &args,
+        device const char *down_w,
+        device const float *mid,
+        device const int32_t *selected,
+        device const float *add_in,
+        device float *out,
+        threadgroup float *part [[threadgroup(0)]],
+        uint3 tgpig [[threadgroup_position_in_grid]],
+        ushort tiisg [[thread_index_in_simdgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    const short NR = 4 * NRG;
+    const short grp = tiisg / 8, ln = tiisg % 8;
+    const uint row0 = tgpig.x * NR + grp * NRG;
+    const uint slot = sgitg;
+    float acc[NRG] = {0.f};
+    if (slot < args.n_used) {
+        const int e = selected[slot];
+        if (e >= 0) {
+            device const char *db = down_w + (uint64_t)e * args.down_expert_bytes + (uint64_t)row0 * args.down_row_bytes;
+            const int nb32 = args.mid_dim / 32;
+            for (int ib32 = ln; ib32 < nb32; ib32 += 8) {
+                float yl[32];
+                float4 sumy;
+                ds4_grp_load_y(mid + (uint64_t)slot * args.mid_dim + 32 * ib32, yl, sumy);
+                const int ibl = ib32 / 8, ib = ib32 % 8;
+                for (short r = 0; r < NRG; ++r) {
+                    if (row0 + r >= args.out_dim) break;
+                    acc[r] += Q::dot(Q::load(db + (uint64_t)r * args.down_row_bytes, ibl, ib), yl, sumy);
+                }
+            }
+        }
+    }
+    for (short r = 0; r < NRG; ++r) {
+        float v = acc[r];
+        v += simd_shuffle_xor(v, 4);
+        v += simd_shuffle_xor(v, 2);
+        v += simd_shuffle_xor(v, 1);
+        if (ln == 0) part[sgitg * NR + grp * NRG + r] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint r = tiisg;
+    if (sgitg == 0 && r < (uint)NR && tgpig.x * NR + r < args.out_dim) {
+        float s = 0.f;
+        for (uint k = 0; k < args.n_used; ++k) s += part[k * NR + r];
+        out[tgpig.x * NR + r] = s + (args.has_add ? add_in[tgpig.x * NR + r] : 0.f);
+    }
+}
+#define DS4_ONE_BAL_INST(T, NR) \
+template [[host_name("kernel_ds4_one_down_sum_bal_" #T "_r" #NR)]] kernel decltype(kernel_ds4_one_down_sum_bal<ds4_grp_##T, NR>) kernel_ds4_one_down_sum_bal<ds4_grp_##T, NR>;
+DS4_ONE_BAL_INST(iq1_m, 1)
+DS4_ONE_BAL_INST(iq1_m, 2)
+DS4_ONE_BAL_INST(iq2_xs, 1)
+DS4_ONE_BAL_INST(iq2_xs, 2)
+DS4_ONE_BAL_INST(iq2_xxs, 1)
+DS4_ONE_BAL_INST(iq2_xxs, 2)
+#undef DS4_ONE_BAL_INST
 #define DS4_ONE_PAR_INST(T, NR) \
 template [[host_name("kernel_ds4_one_down_sum_par_" #T "_r" #NR)]] kernel decltype(kernel_ds4_one_down_sum_par<ds4_grp_##T, NR>) kernel_ds4_one_down_sum_par<ds4_grp_##T, NR>;
 DS4_ONE_PAR_INST(iq1_m, 2)

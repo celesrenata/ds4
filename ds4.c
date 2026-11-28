@@ -43020,6 +43020,12 @@ static bool ds41_matmul(ds4_gpu_tensor *out, const ds4_model *m,
     if (round && weight->type == DS4_TENSOR_F16 &&
         ds4_gpu_dsv41_project_f16_bf16(out, m->map, m->size, weight->abs_offset,
                                        (uint32_t)weight->dim[0], (uint32_t)weight->dim[1], in)) return true;
+    if (round && weight->type == DS4_TENSOR_Q5_K) {
+        int rounded = 0;
+        return ds4_gpu_matmul_quant_bf16_tensor(out, m->map, m->size, weight->abs_offset, weight->type,
+                                                weight->dim[0], weight->dim[1], in, 1, &rounded) != 0 &&
+               (rounded || ds41_bf16(out, (uint32_t)weight->dim[1]));
+    }
     return metal_graph_matmul_plain_tensor(out, m, weight, weight->dim[0], weight->dim[1], in, 1) &&
            (!round || ds41_bf16(out, (uint32_t)weight->dim[1]));
 }

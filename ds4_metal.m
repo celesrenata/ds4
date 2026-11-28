@@ -393,6 +393,8 @@ static id<MTLComputePipelineState> g_get_rows_q4_0_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q4_K_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q6_K_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q5_K_pipeline;
+static _Thread_local int g_q5_round_bf16_request;
+static _Thread_local int g_q5_round_bf16_done;
 static id<MTLComputePipelineState> g_repeat_f32_pipeline;
 static id<MTLComputePipelineState> g_concat_pipeline;
 static id<MTLComputePipelineState> g_cpy_f32_f32_pipeline;
@@ -22228,8 +22230,10 @@ static int ds4_gpu_matmul_quant_impl_tensor(
             id<MTLComputePipelineState> pipeline = nil;
             if (q5 && q5_nr0) {
                 char q5name[48];
-                snprintf(q5name, sizeof(q5name), "kernel_ds4_q5_K_mv_f32_r%d", q5_nr0);
+                snprintf(q5name, sizeof(q5name), "kernel_ds4_q5_K_mv_f32_r%d%s", q5_nr0,
+                         g_q5_round_bf16_request ? "_bf16" : "");
                 pipeline = ds4_gpu_get_pipeline(q5name);
+                if (pipeline && g_q5_round_bf16_request) g_q5_round_bf16_done = 1;
             }
             const bool q5_vec = pipeline != nil;
             if (!pipeline) pipeline = q5 ?
@@ -22420,6 +22424,9 @@ int ds4_gpu_matmul_qk_grouped_tensor(ds4_gpu_tensor *out, const void *model_map,
         return ds4_gpu_finish_command_buffer(cb, owned, "grouped Q5_K/Q6_K matvec");
     }
 }
+/* Set by ds4_gpu_matmul_quant_bf16_tensor around one ds4_gpu_matmul_quant_tensor
+ * call: the vectorized single-token Q5_K kernel then rounds its output to bf16
+ * in the store and reports it through g_q5_round_bf16_done. */
 int ds4_gpu_matmul_quant_tensor(
         ds4_gpu_tensor       *out,
         const void             *model_map,
@@ -43681,7 +43688,12 @@ static int ds4_gpu_routed_moe_coder_one(
         static int dpar = -1;
         if (dpar < 0) { const char *e = getenv("DS4_CODER_ONE_DOWN_PAR"); dpar = e ? atoi(e) : 2; if (dpar != 2 && dpar != 4) dpar = 0; }
         const bool use_dpar = dpar && n_used <= 8;
-        if (use_dpar) snprintf(name, sizeof(name), "kernel_ds4_one_down_sum_par_%s_r%d", ds, dpar);
+        /* DS4_CODER_ONE_DOWN_BAL=1|2: lane-balanced down (8 lanes per row group, 4*N rows per threadgroup) */
+        static int dbal = -1;
+        if (dbal < 0) { const char *e = getenv("DS4_CODER_ONE_DOWN_BAL"); dbal = e ? atoi(e) : 0; if (dbal != 1 && dbal != 2) dbal = 0; }
+        const bool use_dbal = dbal && n_used <= 8 && (mid_dim % 256u) == 0;
+        if (use_dbal) snprintf(name, sizeof(name), "kernel_ds4_one_down_sum_bal_%s_r%d", ds, dbal);
+        else if (use_dpar) snprintf(name, sizeof(name), "kernel_ds4_one_down_sum_par_%s_r%d", ds, dpar);
         else snprintf(name, sizeof(name), "kernel_ds4_one_down_sum_%s_r%d", ds, nr0);
         id<MTLComputePipelineState> k2 = ds4_gpu_get_pipeline(name);
         if (!k1 || !k2) return -1;
@@ -43720,7 +43732,12 @@ static int ds4_gpu_routed_moe_coder_one(
         [enc setBuffer:add_in ? ds4_gpu_tensor_buffer(add_in) : ds4_gpu_tensor_buffer(out)
                 offset:add_in ? ds4_gpu_tensor_offset(add_in) : ds4_gpu_tensor_offset(out) atIndex:4];
         [enc setBuffer:ds4_gpu_tensor_buffer(out) offset:ds4_gpu_tensor_offset(out) atIndex:5];
-        if (use_dpar) {
+        if (use_dbal) {
+            const uint32_t nr = 4u * (uint32_t)dbal;
+            [enc setThreadgroupMemoryLength:(NSUInteger)n_used * nr * sizeof(float) atIndex:0];
+            [enc dispatchThreadgroups:MTLSizeMake((out_dim + nr - 1u) / nr, 1, 1)
+                 threadsPerThreadgroup:MTLSizeMake(32, n_used, 1)];
+        } else if (use_dpar) {
             [enc setThreadgroupMemoryLength:(NSUInteger)n_used * (NSUInteger)dpar * sizeof(float) atIndex:0];
             [enc dispatchThreadgroups:MTLSizeMake((out_dim + (uint32_t)dpar - 1u) / (uint32_t)dpar, 1, 1)
                  threadsPerThreadgroup:MTLSizeMake(32, n_used, 1)];
@@ -56295,4 +56312,22 @@ int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor
     }
     return qwen4_dispatch(QWEN4_K_HC_MIX_ROWS, &args, sizeof(args), b, 3,
                           MTLSizeMake((n_embd + 255) / 256, n_tokens, 1), MTLSizeMake(256, 1, 1), 0);
+}
+
+/* Dense quant matvec whose output the caller wants rounded to bf16. Returns 1
+ * with *rounded = 1 when the kernel rounded in place (single-token Q5_K), else
+ * the plain result with *rounded = 0 and the caller rounds separately. */
+int ds4_gpu_matmul_quant_bf16_tensor(
+        ds4_gpu_tensor *out, const void *model_map, uint64_t model_size, uint64_t weight_offset,
+        uint32_t weight_type, uint64_t in_dim, uint64_t out_dim, const ds4_gpu_tensor *x,
+        uint64_t n_tok, int *rounded) {
+    *rounded = 0;
+    g_q5_round_bf16_request = getenv("DS4_METAL_DISABLE_Q5_BF16_FUSE") == NULL;
+    g_q5_round_bf16_done = 0;
+    const int ok = ds4_gpu_matmul_quant_tensor(out, model_map, model_size, weight_offset, weight_type,
+                                               in_dim, out_dim, x, n_tok);
+    *rounded = ok && g_q5_round_bf16_done;
+    g_q5_round_bf16_request = 0;
+    g_q5_round_bf16_done = 0;
+    return ok;
 }
