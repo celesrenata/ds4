@@ -1981,6 +1981,82 @@ template [[host_name("kernel_ds4_q5_K_mv_f32_r4")]] kernel decltype(kernel_ds4_q
 template [[host_name("kernel_ds4_q5_K_mv_f32_r4_bf16")]] kernel decltype(kernel_ds4_q5_K_mv_f32<4, true>) kernel_ds4_q5_K_mv_f32<4, true>;
 template [[host_name("kernel_ds4_q5_K_mv_f32_r8")]] kernel decltype(kernel_ds4_q5_K_mv_f32<8, false>) kernel_ds4_q5_K_mv_f32<8, false>;
 template [[host_name("kernel_ds4_q5_K_mv_f32_r8_bf16")]] kernel decltype(kernel_ds4_q5_K_mv_f32<8, true>) kernel_ds4_q5_K_mv_f32<8, true>;
+/* Small-batch (2..8 tokens) Q5_K matvec: each lane decodes its 32 weights of a
+ * block once and applies them to every token, with the same per-token
+ * expression order as kernel_ds4_q5_K_mv_f32 (so each row/token result equals
+ * the single-token kernel's). out[t][row], x[t][in]. */
+template <short NR0, bool RB>
+kernel void kernel_ds4_q5_K_mt_f32(
+        constant ds4_metal_glm_routed_moe_args &args,
+        device const char *w,
+        device const float *xin,
+        device float *out,
+        uint3 tgpig [[threadgroup_position_in_grid]],
+        ushort tiisg [[thread_index_in_simdgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    constexpr uint16_t kmask1 = 0x3f3f;
+    constexpr uint16_t kmask2 = 0x0f0f;
+    constexpr uint16_t kmask3 = 0xc0c0;
+    const uint row0 = ((uint)tgpig.x * 2u + (uint)sgitg) * NR0;
+    if (row0 >= args.out_dim) return;
+    const uint nt = min(args.n_tokens, 8u);
+    const short ix = tiisg / 8, it = tiisg % 8, iq = it / 4, ir = it % 4;
+    const uint bit0 = 2u * (uint)iq;
+    const int nb = args.mid_dim / QK_K;
+    float sumf[NR0][8];
+    for (short r = 0; r < NR0; ++r) for (short t = 0; t < 8; ++t) sumf[r][t] = 0.f;
+    for (int ib = ix; ib < nb; ib += 4) {
+        for (short row = 0; row < NR0; row++) {
+            if (row0 + (uint)row >= args.out_dim) break;
+            device const block_q5_K *xb = (device const block_q5_K *)(w + (uint64_t)(row0 + row) * args.down_row_bytes) + ib;
+            uint16_t sc16[4];
+            thread const uint8_t *sc8 = (thread const uint8_t *)sc16;
+            device const uint16_t *sc = (device const uint16_t *)xb->scales + iq;
+            sc16[0] = sc[0] & kmask1;
+            sc16[1] = sc[2] & kmask1;
+            sc16[2] = ((sc[4] >> 0) & kmask2) | ((sc[0] & kmask3) >> 2);
+            sc16[3] = ((sc[4] >> 4) & kmask2) | ((sc[2] & kmask3) >> 2);
+            const uint2 q1 = *(device const uint2 *)(xb->qs + 32 * iq + 8 * ir);
+            const uint2 q2 = *(device const uint2 *)(xb->qs + 32 * iq + 8 * ir + 64);
+            const uint2 qh = *(device const uint2 *)(xb->qh + 8 * ir);
+            const float4 w0 = ds4_q5_lane4(q1.x, qh.x, bit0), w1 = ds4_q5_lane4(q1.y, qh.y, bit0);
+            const float4 w2 = ds4_q5_lane4(q1.x >> 4, qh.x, bit0 + 1u), w3 = ds4_q5_lane4(q1.y >> 4, qh.y, bit0 + 1u);
+            const float4 w4 = ds4_q5_lane4(q2.x, qh.x, bit0 + 4u), w5 = ds4_q5_lane4(q2.y, qh.y, bit0 + 4u);
+            const float4 w6 = ds4_q5_lane4(q2.x >> 4, qh.x, bit0 + 5u), w7 = ds4_q5_lane4(q2.y >> 4, qh.y, bit0 + 5u);
+            device const half *dh = &xb->d;
+            const float d0 = (float)dh[0], d1 = (float)dh[1];
+            for (uint t = 0; t < nt; ++t) {
+                device const float4 *yv = (device const float4 *)(xin + (uint64_t)t * args.mid_token_stride +
+                                                                  ib * QK_K + 64 * iq + 8 * ir);
+                const float4 yl0 = yv[0], yl1 = yv[1], yl2 = yv[8], yl3 = yv[9];
+                const float4 yh0 = yv[32], yh1 = yv[33], yh2 = yv[40], yh3 = yv[41];
+                float4 sumy;
+                sumy[0] = (yl0.x + yl0.y) + (yl0.z + yl0.w) + (yl1.x + yl1.y) + (yl1.z + yl1.w);
+                sumy[1] = (yl2.x + yl2.y) + (yl2.z + yl2.w) + (yl3.x + yl3.y) + (yl3.z + yl3.w);
+                sumy[2] = (yh0.x + yh0.y) + (yh0.z + yh0.w) + (yh1.x + yh1.y) + (yh1.z + yh1.w);
+                sumy[3] = (yh2.x + yh2.y) + (yh2.z + yh2.w) + (yh3.x + yh3.y) + (yh3.z + yh3.w);
+                const float4 a0 = w0 * yl0 + w1 * yl1;
+                const float4 a1 = w2 * yl2 + w3 * yl3;
+                const float4 a2 = w4 * yh0 + w5 * yh1;
+                const float4 a3 = w6 * yh2 + w7 * yh3;
+                const float acc0 = (a0.x + a0.y) + (a0.z + a0.w);
+                const float acc1 = (a1.x + a1.y) + (a1.z + a1.w);
+                const float acc2 = (a2.x + a2.y) + (a2.z + a2.w);
+                const float acc3 = (a3.x + a3.y) + (a3.z + a3.w);
+                sumf[row][t] += d0 * (acc0 * sc8[0] + acc1 * sc8[1] + acc2 * sc8[4] + acc3 * sc8[5]) -
+                                d1 * (sumy[0] * sc8[2] + sumy[1] * sc8[3] + sumy[2] * sc8[6] + sumy[3] * sc8[7]);
+            }
+        }
+    }
+    for (short row = 0; row < NR0 && row0 + (uint)row < args.out_dim; row++) {
+        for (uint t = 0; t < nt; ++t) {
+            const float v = simd_sum(sumf[row][t]);
+            if (tiisg == 0u) out[(uint64_t)t * args.out_dim + row0 + (uint)row] = RB ? ds4_q5_bf16_round(v) : v;
+        }
+    }
+}
+template [[host_name("kernel_ds4_q5_K_mt_f32_r2")]] kernel decltype(kernel_ds4_q5_K_mt_f32<2, false>) kernel_ds4_q5_K_mt_f32<2, false>;
+template [[host_name("kernel_ds4_q5_K_mt_f32_r2_bf16")]] kernel decltype(kernel_ds4_q5_K_mt_f32<2, true>) kernel_ds4_q5_K_mt_f32<2, true>;
 /* V4.1 Coder shared expert, single token: gate and up Q5_K rows share the y
  * loads; g = bf16(gate.x), u = bf16(up.x), mid = bf16(swiglu(g, u)) with the
  * kernel_swiglu_flat_f32 expression (alpha 1), i.e. the separate path's bits. */
@@ -10529,12 +10605,11 @@ struct ds4_grp_iq1_m {
         const float dl[4] = {r.dl1, r.dl1, r.dl2, r.dl2};
         const float m[4] = {(h0 & 0x08) ? -1.125f : -0.875f, (h0 & 0x80) ? -1.125f : -0.875f,
                             (h1 & 0x08) ? -1.125f : -0.875f, (h1 & 0x80) ? -1.125f : -0.875f};
+        thread float4 *w4 = (thread float4 *)w;
         for (short g = 0; g < 4; ++g) {
-            constant uint8_t *gr = (constant uint8_t *)(ds4_metal_iq1s_grid_gpu + idx[g]);
-            for (short j = 0; j < 4; ++j) {
-                w[8 * g + j] = dl[g] * ((float)(gr[j] & 0xf) + m[g]);
-                w[8 * g + j + 4] = dl[g] * ((float)(gr[j] >> 4) + m[g]);
-            }
+            const uint gv = ds4_metal_iq1s_grid_gpu[idx[g]];
+            w4[2 * g + 0] = dl[g] * (float4(as_type<uchar4>(gv & 0x0f0f0f0fu)) + m[g]);
+            w4[2 * g + 1] = dl[g] * (float4(as_type<uchar4>((gv >> 4) & 0x0f0f0f0fu)) + m[g]);
         }
     }
 };
@@ -10548,6 +10623,12 @@ static inline float ds4_grp_signed8(ulong grid, uint sign_idx, thread const floa
     const uint hi = (g.y ^ m.y) + (m.y & 0x01010101u);
     const float4 v = float4(as_type<char4>(lo)) * y4[0] + float4(as_type<char4>(hi)) * y4[1];
     return (v.x + v.y) + (v.z + v.w);
+}
+static inline void ds4_grp_signed8_deq(ulong grid, uint sign_idx, float db, thread float4 *w4) {
+    const uint2 g = as_type<uint2>(grid);
+    const uint2 m = as_type<uint2>(ds4_metal_ksigns_mask8[sign_idx]);
+    w4[0] = db * float4(as_type<char4>((g.x ^ m.x) + (m.x & 0x01010101u)));
+    w4[1] = db * float4(as_type<char4>((g.y ^ m.y) + (m.y & 0x01010101u)));
 }
 struct ds4_grp_iq2_xs {
     struct raw { ushort q[4]; float db0, db1; };
@@ -10569,12 +10650,9 @@ struct ds4_grp_iq2_xs {
         return r.db0 * (s[0] + s[1]) + r.db1 * (s[2] + s[3]);
     }
     static inline void deq(raw r, thread float *w) {
-        for (short l = 0; l < 4; ++l) {
-            constant uint8_t *grid = (constant uint8_t *)(ds4_metal_iq2xs_grid + (r.q[l] & 511));
-            const uint8_t signs = ds4_metal_ksigns_iq2xs[r.q[l] >> 9];
-            const float db = l < 2 ? r.db0 : r.db1;
-            for (short j = 0; j < 8; ++j) w[8 * l + j] = db * (float)grid[j] * (signs & ds4_metal_kmask_iq2xs[j] ? -1.f : 1.f);
-        }
+        for (short l = 0; l < 4; ++l)
+            ds4_grp_signed8_deq(ds4_metal_iq2xs_grid[r.q[l] & 511], r.q[l] >> 9, l < 2 ? r.db0 : r.db1,
+                                (thread float4 *)w + 2 * l);
     }
 };
 
@@ -10598,11 +10676,9 @@ struct ds4_grp_iq2_xxs {
         return r.dl * s;
     }
     static inline void deq(raw r, thread float *w) {
-        for (short l = 0; l < 4; ++l) {
-            constant uint8_t *grid = (constant uint8_t *)(ds4_metal_iq2xxs_grid + ((r.g >> (8 * l)) & 0xff));
-            const uint8_t signs = ds4_metal_ksigns_iq2xs[(r.s >> (7 * l)) & 127];
-            for (short j = 0; j < 8; ++j) w[8 * l + j] = r.dl * (float)grid[j] * (signs & ds4_metal_kmask_iq2xs[j] ? -1.f : 1.f);
-        }
+        for (short l = 0; l < 4; ++l)
+            ds4_grp_signed8_deq(ds4_metal_iq2xxs_grid[(r.g >> (8 * l)) & 0xff], (r.s >> (7 * l)) & 127, r.dl,
+                                (thread float4 *)w + 2 * l);
     }
 };
 
