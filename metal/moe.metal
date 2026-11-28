@@ -307,6 +307,41 @@ static constant uchar ds4_metal_ksigns_iq2xs[128] = {
     240, 113, 114, 243, 116, 245, 246, 119, 120, 249, 250, 123, 252, 125, 126, 255,
 };
 
+/* ds4_metal_ksigns_iq2xs[k] expanded to byte masks: byte j = 0xff when weight j is negative. */
+static constant ulong ds4_metal_ksigns_mask8[128] = {
+    0x0000000000000000ul, 0xff000000000000fful, 0xff0000000000ff00ul, 0x000000000000fffful,
+    0xff00000000ff0000ul, 0x0000000000ff00fful, 0x0000000000ffff00ul, 0xff00000000fffffful,
+    0xff000000ff000000ul, 0x00000000ff0000fful, 0x00000000ff00ff00ul, 0xff000000ff00fffful,
+    0x00000000ffff0000ul, 0xff000000ffff00fful, 0xff000000ffffff00ul, 0x00000000fffffffful,
+    0xff0000ff00000000ul, 0x000000ff000000fful, 0x000000ff0000ff00ul, 0xff0000ff0000fffful,
+    0x000000ff00ff0000ul, 0xff0000ff00ff00fful, 0xff0000ff00ffff00ul, 0x000000ff00fffffful,
+    0x000000ffff000000ul, 0xff0000ffff0000fful, 0xff0000ffff00ff00ul, 0x000000ffff00fffful,
+    0xff0000ffffff0000ul, 0x000000ffffff00fful, 0x000000ffffffff00ul, 0xff0000fffffffffful,
+    0xff00ff0000000000ul, 0x0000ff00000000fful, 0x0000ff000000ff00ul, 0xff00ff000000fffful,
+    0x0000ff0000ff0000ul, 0xff00ff0000ff00fful, 0xff00ff0000ffff00ul, 0x0000ff0000fffffful,
+    0x0000ff00ff000000ul, 0xff00ff00ff0000fful, 0xff00ff00ff00ff00ul, 0x0000ff00ff00fffful,
+    0xff00ff00ffff0000ul, 0x0000ff00ffff00fful, 0x0000ff00ffffff00ul, 0xff00ff00fffffffful,
+    0x0000ffff00000000ul, 0xff00ffff000000fful, 0xff00ffff0000ff00ul, 0x0000ffff0000fffful,
+    0xff00ffff00ff0000ul, 0x0000ffff00ff00fful, 0x0000ffff00ffff00ul, 0xff00ffff00fffffful,
+    0xff00ffffff000000ul, 0x0000ffffff0000fful, 0x0000ffffff00ff00ul, 0xff00ffffff00fffful,
+    0x0000ffffffff0000ul, 0xff00ffffffff00fful, 0xff00ffffffffff00ul, 0x0000fffffffffffful,
+    0xffff000000000000ul, 0x00ff0000000000fful, 0x00ff00000000ff00ul, 0xffff00000000fffful,
+    0x00ff000000ff0000ul, 0xffff000000ff00fful, 0xffff000000ffff00ul, 0x00ff000000fffffful,
+    0x00ff0000ff000000ul, 0xffff0000ff0000fful, 0xffff0000ff00ff00ul, 0x00ff0000ff00fffful,
+    0xffff0000ffff0000ul, 0x00ff0000ffff00fful, 0x00ff0000ffffff00ul, 0xffff0000fffffffful,
+    0x00ff00ff00000000ul, 0xffff00ff000000fful, 0xffff00ff0000ff00ul, 0x00ff00ff0000fffful,
+    0xffff00ff00ff0000ul, 0x00ff00ff00ff00fful, 0x00ff00ff00ffff00ul, 0xffff00ff00fffffful,
+    0xffff00ffff000000ul, 0x00ff00ffff0000fful, 0x00ff00ffff00ff00ul, 0xffff00ffff00fffful,
+    0x00ff00ffffff0000ul, 0xffff00ffffff00fful, 0xffff00ffffffff00ul, 0x00ff00fffffffffful,
+    0x00ffff0000000000ul, 0xffffff00000000fful, 0xffffff000000ff00ul, 0x00ffff000000fffful,
+    0xffffff0000ff0000ul, 0x00ffff0000ff00fful, 0x00ffff0000ffff00ul, 0xffffff0000fffffful,
+    0xffffff00ff000000ul, 0x00ffff00ff0000fful, 0x00ffff00ff00ff00ul, 0xffffff00ff00fffful,
+    0x00ffff00ffff0000ul, 0xffffff00ffff00fful, 0xffffff00ffffff00ul, 0x00ffff00fffffffful,
+    0xffffffff00000000ul, 0x00ffffff000000fful, 0x00ffffff0000ff00ul, 0xffffffff0000fffful,
+    0x00ffffff00ff0000ul, 0xffffffff00ff00fful, 0xffffffff00ffff00ul, 0x00ffffff00fffffful,
+    0x00ffffffff000000ul, 0xffffffffff0000fful, 0xffffffffff00ff00ul, 0x00ffffffff00fffful,
+    0xffffffffffff0000ul, 0x00ffffffffff00fful, 0x00ffffffffffff00ul, 0xfffffffffffffffful,
+};
 static constant ulong ds4_metal_iq2xxs_grid[256] = {
     0x0808080808080808, 0x080808080808082b, 0x0808080808081919, 0x0808080808082b08,
     0x0808080808082b2b, 0x0808080808190819, 0x0808080808191908, 0x08080808082b0808,
@@ -10313,27 +10348,27 @@ struct ds4_grp_iq1_m {
         const ushort su = (sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0) | ((sc[2] >> 4) & 0x0f00) | (sc[3] & 0xf000);
         const float d = (float)as_type<half>(su);
         raw r;
-        device const uint8_t *qs = xr->qs + 4 * ib;
-        r.qs = (uint)qs[0] | ((uint)qs[1] << 8) | ((uint)qs[2] << 16) | ((uint)qs[3] << 24);
-        r.qh = (ushort)(xr->qh[2 * ib] | (xr->qh[2 * ib + 1] << 8));
+        r.qs = ((device const uint *)xr->qs)[ib];        /* blocks are 56 B, rows 8 B aligned */
+        r.qh = ((device const ushort *)xr->qh)[ib];
         r.dl1 = d * (float)(2 * ((sc[ib / 2] >> (6 * (ib % 2))) & 7) + 1);
         r.dl2 = d * (float)(2 * ((sc[ib / 2] >> (6 * (ib % 2) + 3)) & 7) + 1);
         return r;
     }
     static inline float dot(raw r, thread const float *yl, float4 sumy) {
         const uint h0 = r.qh & 0xff, h1 = r.qh >> 8;
-        constant uint8_t *g1 = (constant uint8_t *)(ds4_metal_iq1s_grid_gpu + (((r.qs >> 0) & 0xff) | ((h0 << 8) & 0x700)));
-        constant uint8_t *g2 = (constant uint8_t *)(ds4_metal_iq1s_grid_gpu + (((r.qs >> 8) & 0xff) | ((h0 << 4) & 0x700)));
-        constant uint8_t *g3 = (constant uint8_t *)(ds4_metal_iq1s_grid_gpu + (((r.qs >> 16) & 0xff) | ((h1 << 8) & 0x700)));
-        constant uint8_t *g4 = (constant uint8_t *)(ds4_metal_iq1s_grid_gpu + (((r.qs >> 24) & 0xff) | ((h1 << 4) & 0x700)));
-        float2 s = {0.f};
-        for (short j = 0; j < 4; ++j) {
-            s[0] += yl[j + 0] * (g1[j] & 0xf) + yl[j + 4] * (g1[j] >> 4) + yl[j + 8] * (g2[j] & 0xf) + yl[j + 12] * (g2[j] >> 4);
-            s[1] += yl[j + 16] * (g3[j] & 0xf) + yl[j + 20] * (g3[j] >> 4) + yl[j + 24] * (g4[j] & 0xf) + yl[j + 28] * (g4[j] >> 4);
-        }
+        thread const float4 *y4 = (thread const float4 *)yl;
+        const uint g1 = ds4_metal_iq1s_grid_gpu[((r.qs >> 0) & 0xff) | ((h0 << 8) & 0x700)];
+        const uint g2 = ds4_metal_iq1s_grid_gpu[((r.qs >> 8) & 0xff) | ((h0 << 4) & 0x700)];
+        const uint g3 = ds4_metal_iq1s_grid_gpu[((r.qs >> 16) & 0xff) | ((h1 << 8) & 0x700)];
+        const uint g4 = ds4_metal_iq1s_grid_gpu[((r.qs >> 24) & 0xff) | ((h1 << 4) & 0x700)];
+        /* nibble j of byte b is weight b + 4 * j; bytes widen to float4 in one step */
+        float4 a = float4(as_type<uchar4>(g1 & 0x0f0f0f0fu)) * y4[0] + float4(as_type<uchar4>((g1 >> 4) & 0x0f0f0f0fu)) * y4[1] +
+                   float4(as_type<uchar4>(g2 & 0x0f0f0f0fu)) * y4[2] + float4(as_type<uchar4>((g2 >> 4) & 0x0f0f0f0fu)) * y4[3];
+        float4 b = float4(as_type<uchar4>(g3 & 0x0f0f0f0fu)) * y4[4] + float4(as_type<uchar4>((g3 >> 4) & 0x0f0f0f0fu)) * y4[5] +
+                   float4(as_type<uchar4>(g4 & 0x0f0f0f0fu)) * y4[6] + float4(as_type<uchar4>((g4 >> 4) & 0x0f0f0f0fu)) * y4[7];
         const float d1 = sumy[0] * (h0 & 0x08 ? -1.125f : -0.875f) + sumy[1] * (h0 & 0x80 ? -1.125f : -0.875f);
         const float d2 = sumy[2] * (h1 & 0x08 ? -1.125f : -0.875f) + sumy[3] * (h1 & 0x80 ? -1.125f : -0.875f);
-        return (s[0] + d1) * r.dl1 + (s[1] + d2) * r.dl2;
+        return ((a.x + a.y) + (a.z + a.w) + d1) * r.dl1 + ((b.x + b.y) + (b.z + b.w) + d2) * r.dl2;
     }
     static inline void deq(raw r, thread float *w) {
         const uint h0 = r.qh & 0xff, h1 = r.qh >> 8;
@@ -10352,6 +10387,16 @@ struct ds4_grp_iq1_m {
     }
 };
 
+/* 8 grid magnitudes (bytes of an ulong) times y with sign bits applied as float sign flips. */
+static inline float ds4_grp_signed8(ulong grid, uint sign_idx, thread const float4 *y4) {
+    /* grid bytes are 8..43, so ~g + 1 never carries out of its byte: packed two's-complement negate */
+    const uint2 g = as_type<uint2>(grid);
+    const uint2 m = as_type<uint2>(ds4_metal_ksigns_mask8[sign_idx]);
+    const uint lo = (g.x ^ m.x) + (m.x & 0x01010101u);
+    const uint hi = (g.y ^ m.y) + (m.y & 0x01010101u);
+    const float4 v = float4(as_type<char4>(lo)) * y4[0] + float4(as_type<char4>(hi)) * y4[1];
+    return (v.x + v.y) + (v.z + v.w);
+}
 struct ds4_grp_iq2_xs {
     struct raw { ushort q[4]; float db0, db1; };
     static inline raw load(device const char *row, int ibl, int ib) {
@@ -10364,16 +10409,12 @@ struct ds4_grp_iq2_xs {
         return r;
     }
     static inline float dot(raw r, thread const float *yl, float4 sumy) {
-        float s0 = 0.f, s1 = 0.f;
-        for (short l = 0; l < 4; ++l) {
-            constant uint8_t *grid = (constant uint8_t *)(ds4_metal_iq2xs_grid + (r.q[l] & 511));
-            const uint8_t signs = ds4_metal_ksigns_iq2xs[r.q[l] >> 9];
-            float s = 0.f;
-            for (short j = 0; j < 8; ++j) s += yl[8 * l + j] * (float)grid[j] * (signs & ds4_metal_kmask_iq2xs[j] ? -1.f : 1.f);
-            if (l < 2) s0 += s; else s1 += s;
-        }
+        thread const float4 *y4 = (thread const float4 *)yl;
+        float s[4];
+        for (short l = 0; l < 4; ++l)
+            s[l] = ds4_grp_signed8(ds4_metal_iq2xs_grid[r.q[l] & 511], r.q[l] >> 9, y4 + 2 * l);
         (void)sumy;
-        return r.db0 * s0 + r.db1 * s1;
+        return r.db0 * (s[0] + s[1]) + r.db1 * (s[2] + s[3]);
     }
     static inline void deq(raw r, thread float *w) {
         for (short l = 0; l < 4; ++l) {
@@ -10397,12 +10438,10 @@ struct ds4_grp_iq2_xxs {
         return r;
     }
     static inline float dot(raw r, thread const float *yl, float4 sumy) {
+        thread const float4 *y4 = (thread const float4 *)yl;
         float s = 0.f;
-        for (short l = 0; l < 4; ++l) {
-            constant uint8_t *grid = (constant uint8_t *)(ds4_metal_iq2xxs_grid + ((r.g >> (8 * l)) & 0xff));
-            const uint8_t signs = ds4_metal_ksigns_iq2xs[(r.s >> (7 * l)) & 127];
-            for (short j = 0; j < 8; ++j) s += yl[8 * l + j] * (float)grid[j] * (signs & ds4_metal_kmask_iq2xs[j] ? -1.f : 1.f);
-        }
+        for (short l = 0; l < 4; ++l)
+            s += ds4_grp_signed8(ds4_metal_iq2xxs_grid[(r.g >> (8 * l)) & 0xff], (r.s >> (7 * l)) & 127, y4 + 2 * l);
         (void)sumy;
         return r.dl * s;
     }
