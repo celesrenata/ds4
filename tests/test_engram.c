@@ -299,11 +299,107 @@ static void test_reader(void) {
     assert(close(fd) == 0);
 }
 
+/* IQ4_NL: expected values use the compiler's _Float16, independent of the reader's own fp16 decode. */
+static const int8_t iq4nl_kv[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+static float iq4nl_expect(const uint8_t *row, int j) {
+    const uint8_t *blk = row + (j / 32) * 18;
+    _Float16 d;
+    memcpy(&d, blk, 2);
+    const int k = j % 32;
+    const int q = k < 16 ? (blk[2 + k] & 15) : (blk[2 + k - 16] >> 4);
+    return (float)d * (float)iq4nl_kv[q];
+}
+static void check_iq4nl_table(const ds4_engram_table *t, int fd, uint64_t base,
+                              const uint32_t *rows, size_t n) {
+    float *out = malloc(n * 256 * sizeof(float));
+    assert(out && ds4_engram_read(t, rows, n, out));
+    for (size_t r = 0; r < n; r++) {
+        uint8_t raw[DS4_ENGRAM_IQ4NL_ROW_BYTES];
+        assert(pread(fd, raw, sizeof(raw), (off_t)(base + (uint64_t)rows[r] * sizeof(raw))) == sizeof(raw));
+        for (int j = 0; j < 256; j++) {
+            const float e = iq4nl_expect(raw, j), g = out[r * 256 + j];
+            assert(memcmp(&e, &g, sizeof(e)) == 0);
+        }
+    }
+    /* The deduplicating batch path must give the same bytes in token order. */
+    enum { TOK = 3 };
+    uint32_t ids[TOK * DS4_ENGRAM_COLS];
+    for (size_t i = 0; i < TOK * DS4_ENGRAM_COLS; i++) ids[i] = rows[(i * 5 + i / 7) % n];
+    float *batch = malloc(sizeof(ids) / sizeof(ids[0]) * 256 * sizeof(float));
+    assert(batch && ds4_engram_read_batch(t, ids, TOK, DS4_ENGRAM_COLS, batch));
+    for (size_t i = 0; i < TOK * DS4_ENGRAM_COLS; i++) {
+        size_t r = 0;
+        while (rows[r] != ids[i]) r++;
+        assert(memcmp(batch + i * 256, out + r * 256, 256 * sizeof(float)) == 0);
+    }
+    free(batch);
+    free(out);
+}
+static void test_iq4nl_rows(void) {
+    assert(ds4_engram_row_bytes(DS4_ENGRAM_ROW_IQ4_NL) == 144);
+    assert(ds4_engram_row_bytes(DS4_ENGRAM_ROW_E4M3_E8M0) == 264);
+    assert(ds4_engram_row_bytes(7) == 0);
+    char path[] = "/tmp/ds4-engram-iq4-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    const uint64_t offset = (1ull << 33) + 32;
+    uint8_t raw[4][144];
+    const _Float16 scales[4] = {(_Float16)0.0123f, (_Float16)-3.5f, (_Float16)6.0e-8f, (_Float16)0};
+    for (int r = 0; r < 4; r++) {
+        for (int b = 0; b < 8; b++) {
+            _Float16 d = scales[(r + b) % 4];
+            memcpy(raw[r] + b * 18, &d, 2);
+            for (int j = 0; j < 16; j++) raw[r][b * 18 + 2 + j] = (uint8_t)(r * 37 + b * 11 + j * 7);
+        }
+    }
+    assert(pwrite(fd, raw, sizeof(raw), offset) == sizeof(raw));
+    ds4_engram_table t;
+    assert(!ds4_engram_table_open_format(&t, path, offset, 5, DS4_ENGRAM_ROW_IQ4_NL)); /* past EOF */
+    assert(!ds4_engram_table_open_format(&t, path, offset, 4, 9));                      /* bad format */
+    assert(ds4_engram_table_open_format(&t, path, offset, 4, DS4_ENGRAM_ROW_IQ4_NL));
+    const uint32_t rows[] = {3, 0, 3, 1, 2, 0};
+    check_iq4nl_table(&t, fd, offset, rows, 6);
+    uint32_t bad = 4;
+    float tmp[256];
+    assert(!ds4_engram_read(&t, &bad, 1, tmp));
+    /* A non-finite scale is rejected rather than propagated. */
+    _Float16 inf = (_Float16)INFINITY;
+    assert(pwrite(fd, &inf, 2, offset) == 2);
+    uint32_t zero = 0;
+    assert(!ds4_engram_read(&t, &zero, 1, tmp) && errno == EDOM);
+    ds4_engram_table_close(&t);
+    assert(close(fd) == 0 && unlink(path) == 0);
+}
+/* Optional: DS4_TEST_CODER_ENGRAM=/path/DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf
+ * DS4_TEST_CODER_ENGRAM_OFFSET=<data offset of per_layer_token_embd.weight>. */
+static void test_iq4nl_real_file(void) {
+    const char *path = getenv("DS4_TEST_CODER_ENGRAM"), *off = getenv("DS4_TEST_CODER_ENGRAM_OFFSET");
+    if (!path || !off) {
+        puts("IQ4_NL real-table check: SKIPPED (set DS4_TEST_CODER_ENGRAM and _OFFSET)");
+        return;
+    }
+    const uint64_t base = strtoull(off, NULL, 10);
+    const uint32_t total = 768022850u;
+    int fd = open(path, O_RDONLY);
+    assert(fd >= 0);
+    ds4_engram_table t;
+    assert(ds4_engram_table_open_format(&t, path, base, total, DS4_ENGRAM_ROW_IQ4_NL));
+    /* First/last rows, the layer-14 table start, and rows whose byte offset straddles 4 GiB and 64 GiB. */
+    const uint32_t rows[] = {0, 1, 384006167u, 384006168u, total - 1u,
+                             (uint32_t)((1ull << 32) / 144), (uint32_t)((1ull << 32) / 144) + 1,
+                             (uint32_t)((64ull << 30) / 144), 123456789u, 600000001u};
+    check_iq4nl_table(&t, fd, base, rows, sizeof(rows) / sizeof(rows[0]));
+    ds4_engram_table_close(&t);
+    close(fd);
+    puts("IQ4_NL real-table check: PASS");
+}
 int main(void) {
     test_hash();
     test_rows();
     test_all_scaled_values();
     test_reader();
+    test_iq4nl_rows();
+    test_iq4nl_real_file();
     puts("Engram hashes, history and bounded disk rows: PASS");
     return 0;
 }
