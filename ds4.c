@@ -43045,6 +43045,12 @@ static bool ds41_matmul_batch(ds4_gpu_tensor *out, const ds4_model *m,
     } else if (count >= 2 && count <= DS4_TP_BATCH_MAX_ROWS && weight->type == DS4_TENSOR_F16) {
         ok = ds4_gpu_dsv41_projection_rows(out, m->map, m->size,
             weight->abs_offset, width, outputs, count, in);
+    } else if (count >= 2 && count <= DS4_TP_BATCH_MAX_ROWS && weight->type == DS4_TENSOR_F32 &&
+               g_ds4_gsq_rco_coder && !ds4_gpu_quality_enabled() &&
+               !getenv("DS4_METAL_DISABLE_V41_CODER_ROW_BATCH")) {
+        /* Coder F32 tensors (HC mixers, router, compressor): one weight pass
+         * for all rows. --quality keeps the per-row decode reduction below. */
+        ok = metal_graph_matmul_plain_tensor(out, m, weight, width, outputs, in, count);
     } else if (count >= 2 && count <= DS4_TP_BATCH_MAX_ROWS && weight->type == DS4_TENSOR_F32) {
         ok = true;
         for (uint32_t i = 0; ok && i < count; i++) {
@@ -43436,8 +43442,16 @@ static bool ds41_attention_low(ds41_gpu_graph *g, const ds4_model *m,
         if (!transformed && rope_il >= 0 &&
             !ds4_gpu_dsv41_rope_bf16(g->heads, DS4_N_HEAD_DIM, groups * 8u, 1, g->pos, compressed, true))
             return false;
-        return metal_graph_attention_output_dense_quant_low(g->low, NULL, m, l->attn_output_a,
-                   4096, DS4_N_LORA_O, group0, groups, g->heads) &&
+        uint64_t a_row = 0;
+        const bool grouped = (l->attn_output_a->type == DS4_TENSOR_Q5_K ||
+                              l->attn_output_a->type == DS4_TENSOR_Q6_K) &&
+            !getenv("DS4_METAL_DISABLE_V41_GROUPED_QK") &&
+            tensor_nbytes(l->attn_output_a->type, 4096, &a_row) &&
+            ds4_gpu_matmul_qk_grouped_tensor(g->low, m->map, m->size,
+                l->attn_output_a->abs_offset + (uint64_t)group0 * DS4_N_LORA_O * a_row,
+                l->attn_output_a->type, 4096, DS4_N_LORA_O, groups, g->heads);
+        return (grouped || metal_graph_attention_output_dense_quant_low(g->low, NULL, m, l->attn_output_a,
+                   4096, DS4_N_LORA_O, group0, groups, g->heads)) &&
                ds41_bf16(g->low, groups * DS4_N_LORA_O);
     }
 #ifdef __APPLE__
@@ -44460,6 +44474,26 @@ static bool ds41_graph_after_attention(ds41_gpu_graph *g, const ds4_model *m,
 
 static bool ds41_graph_before_moe(ds41_gpu_graph *g, const ds4_model *m,
                                  const ds4_layer_weights *l, uint32_t il) {
+    static int bm_on = -1;
+    if (bm_on < 0) bm_on = getenv("DS4_V41_DECODE_GPU_TIMING_DETAIL") != NULL;
+    if (bm_on && g->tp_world == 1) {
+        /* diagnostic: GPU time of hc-in, attention (+output), hc-ffn mix */
+        static __thread double bm[3];
+        static __thread uint32_t bm_n;
+        double t0 = now_sec();
+        bool ok = ds41_graph_before_attention(g, m, l, il) && ds4_gpu_end_commands() && ds4_gpu_begin_commands();
+        double t1 = now_sec(); bm[0] += t1 - t0;
+        ok = ok && ds41_attention(g, m, l, il, false) && ds4_gpu_end_commands() && ds4_gpu_begin_commands();
+        double t2 = now_sec(); bm[1] += t2 - t1;
+        ok = ok && ds41_hc_mix(g, m, l, true, g->attn_split) && ds4_gpu_end_commands() && ds4_gpu_begin_commands();
+        bm[2] += now_sec() - t2;
+        if (++bm_n == 16u * DS4_N_LAYER) {
+            fprintf(stderr, "ds4: before_moe GPU per token: hc_in(+engram)=%.2f attention=%.2f hc_ffn_mix=%.2f ms\n",
+                    bm[0] * 1e3 / 16, bm[1] * 1e3 / 16, bm[2] * 1e3 / 16);
+            bm[0] = bm[1] = bm[2] = 0; bm_n = 0;
+        }
+        return ok;
+    }
     return ds41_graph_before_attention(g, m, l, il) && ds41_attention(g, m, l, il, false) &&
         (g->tp_world == 2 ? ds41_graph_after_attention(g, m, l, il) : ds41_hc_mix(g, m, l, true, g->attn_split));
 }
@@ -44864,6 +44898,29 @@ static bool ds41_graph_layer(ds41_gpu_graph *g, const ds4_model *m,
     static __thread double lt_pre, lt_moe, lt_post;
     static __thread uint32_t lt_n;
     const bool lt = getenv("DS4_V41_LAYER_TIMING") != NULL;
+    /* DS4_V41_DECODE_GPU_TIMING: same split, but synchronizing the GPU at
+     * each boundary so the times are GPU work, not encode time. */
+    static int gt_on = -1;
+    if (gt_on < 0) gt_on = getenv("DS4_V41_DECODE_GPU_TIMING") != NULL;
+    if (gt_on && !lt) {
+        static __thread double gt[3];
+        static __thread uint32_t gt_layers;
+        double t = now_sec();
+        bool ok = ds4_gpu_end_commands() && ds4_gpu_begin_commands();
+        t = now_sec();
+        ok = ok && ds41_graph_before_moe(g, m, l, il) && ds4_gpu_end_commands() && ds4_gpu_begin_commands();
+        double t1 = now_sec(); gt[0] += t1 - t;
+        ok = ok && ds41_moe(g, m, l, il, (uint32_t)token) && ds4_gpu_end_commands() && ds4_gpu_begin_commands();
+        double t2 = now_sec(); gt[1] += t2 - t1;
+        ok = ok && ds41_graph_after_moe(g, m, l, il, il + 1u == DS4_N_LAYER) && ds4_gpu_end_commands() && ds4_gpu_begin_commands();
+        gt[2] += now_sec() - t2;
+        if (++gt_layers == 16u * DS4_N_LAYER) {
+            fprintf(stderr, "ds4: decode GPU per token: before_moe=%.2f moe=%.2f after_moe=%.2f ms\n",
+                    gt[0] * 1e3 / 16, gt[1] * 1e3 / 16, gt[2] * 1e3 / 16);
+            gt[0] = gt[1] = gt[2] = 0; gt_layers = 0;
+        }
+        return ok;
+    }
     if (!lt)
         return ds41_graph_before_moe(g, m, l, il) && ds41_moe(g, m, l, il, (uint32_t)token) &&
             ds41_graph_after_moe(g, m, l, il, il + 1u == DS4_N_LAYER);
@@ -46114,6 +46171,14 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
             2u * DS4_ENGRAM_COLS, engram[table * rows])) != NULL;
     if (ok) ok = ds4_gpu_tensor_write(g->prefill_tokens, 0, tokens, rows * sizeof(int));
     const uint32_t flush_layers = ds41_decode_flush_layers();
+    /* DS4_V41_BATCH_TIMING: synchronizing stage totals for this batched step
+     * (hc+projections, attention+output, moe+tail, head). Diagnostic only. */
+    static int bt_on = -1;
+    if (bt_on < 0) bt_on = getenv("DS4_V41_BATCH_TIMING") != NULL;
+    double bt[5] = {0}, bt_t = bt_on ? now_sec() : 0;
+#define DS41_BT(k) do { if (bt_on && ok) { ok = ds4_gpu_end_commands() != 0; \
+        const double now_ = now_sec(); bt[k] += now_ - bt_t; bt_t = now_; \
+        if (ok) ok = ds4_gpu_begin_commands() != 0; } } while (0)
     uint32_t il = 0;
     for (; ok && il < DS4_N_LAYER; il++) {
         const ds4_layer_weights *l = &weights->layer[il];
@@ -46144,6 +46209,7 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
             active.engram_rows = saved_engram;
             if (ok) ok = ds41_attention_project_batch(g, model, l, rows);
         }
+        DS41_BT(0);
         /* One session's consecutive rows publish, index and attend as a batch
          * on Metal; the CUDA row batches keep the per-row decode kernels. */
 #ifdef __APPLE__
@@ -46171,6 +46237,11 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
             l->attn_output_b->type == DS4_TENSOR_Q8_0 &&
             !getenv("DS4_DISABLE_V41_BATCH_OUTPUT");
 #endif
+        /* Coder (Q5_K output projections): rows attended one by one still
+         * share one weight pass per group; --quality keeps per-row output. */
+        const bool coder_rows_output = !batch_attention && !rows_output && g->tp_world == 1 &&
+            l->attn_output_a->type != DS4_TENSOR_Q8_0 && !ds4_gpu_quality_enabled() &&
+            !getenv("DS4_METAL_DISABLE_V41_CODER_ROW_BATCH");
         for (int i = 0; ok && !batch_output && i < count; i++) {
             ds41_gpu_graph row = *graphs[i];
             row.pos = positions[i];
@@ -46180,8 +46251,11 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
             row.q = queries[i];
             row.heads = heads[i];
             ok = (batch_attention || ds41_attention(&row, model, l, il, true)) &&
-                (rows_output || ds41_attention_output(&row, model, l, -1, row.block));
+                (rows_output || coder_rows_output || ds41_attention_output(&row, model, l, -1, row.block));
         }
+        if (ok && coder_rows_output)
+            ok = ds41_attention_low_dense_batch(g, model, l, rows) &&
+                ds41_matmul_batch(active.block, model, l->attn_output_b, active.low, rows, true);
         if (ok && rows_output)
             ok = g->tp_world == 2 ?
                 ds4_gpu_dsv41_attention_output_tp_batch(active.block, active.low,
@@ -46192,6 +46266,7 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
                     l->attn_output_b->abs_offset, g->batch.heads, rows);
         if (ok && !expanded) ok = ds41_sum_partial_batch(g, active.block, il, DS4_TP_GATE_ATTN, rows) &&
             ds4_gpu_dsv41_quantize(active.block, DS4_N_EMBD, rows, DS4_V41_BF16);
+        DS41_BT(1);
         if (ok) ok = ds41_after_attention_batch(&active, model, l, rows, expanded) &&
             ds41_moe_batch(g, model, l, il, rows, shared_owner, !expanded) &&
             (expanded ? ds41_moe_expand_batch(&active, model, l, rows) :
@@ -46202,6 +46277,7 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
               ds4_gpu_hc_expand_split_tensor(active.residual, active.block, active.after_attn,
                   active.ffn_split, DS4_N_EMBD, DS4_N_HC) &&
               ds4_gpu_dsv41_quantize(active.residual, DS4_N_EMBD * DS4_N_HC, rows, DS4_V41_BF16)));
+        DS41_BT(2);
         /* Each Engram table owns its row buffer. Only the TP gates need the layer-13 drain. */
         if (ok && il == 13 && g->tp_world == 2) ok = ds4_gpu_end_commands() && ds4_gpu_begin_commands();
         else if (ok && batch_queue && il + 1u < DS4_N_LAYER && flush_layers &&
@@ -46243,6 +46319,11 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
                 0, batch_logits, (uint64_t)i * logits_bytes, logits_bytes);
         if (ok) { s->history = history[i]; s->pos = positions[i] + 1u; }
     }
+    DS41_BT(3);
+    if (bt_on)
+        fprintf(stderr, "ds4: V4.1 batch step rows=%d hc+proj=%.2f attn+out=%.2f moe+tail=%.2f head=%.2f ms\n",
+                count, bt[0] * 1e3, bt[1] * 1e3, bt[2] * 1e3, bt[3] * 1e3);
+#undef DS41_BT
     ds4_gpu_tensor_free(batch_logits);
     if (!ok) fprintf(stderr, "ds4: V4.1 session batch failed at layer %u (%d rows)\n", il, count);
 #define DS41_SESSION_FREE(name, width) ds4_gpu_tensor_free(active.name);

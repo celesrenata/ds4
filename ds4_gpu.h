@@ -343,6 +343,12 @@ int ds4_gpu_preload_q4_expert_tables(const void *model_map, uint64_t model_size,
                                      uint32_t n_total_expert);
 int ds4_gpu_should_use_managed_kv_cache(uint64_t kv_cache_bytes, uint64_t context_bytes);
 void ds4_gpu_set_quality(bool quality);
+/* out[g][r] = W[g*group_out + r] . x[g] for g < groups, one dispatch
+ * (Q5_K/Q6_K; same per-row kernel as the dense single-token matvec). */
+int ds4_gpu_matmul_qk_grouped_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+                                     uint64_t weight_offset, uint32_t weight_type, uint32_t group_in,
+                                     uint32_t group_out, uint32_t groups, const ds4_gpu_tensor *x);
+bool ds4_gpu_quality_enabled(void);
 void ds4_gpu_set_glm_model(bool enabled);
 void ds4_gpu_set_ssd_streaming(bool enabled);
 void ds4_gpu_set_glm_streaming_prefill_full_layer(bool enabled);

@@ -5469,6 +5469,9 @@ void ds4_gpu_print_memory_report(const char *label) {
     if (color) fputs(reset, stderr);
 }
 
+bool ds4_gpu_quality_enabled(void) {
+    return g_quality_mode != 0;
+}
 void ds4_gpu_set_quality(bool quality) {
     g_quality_mode = quality ? 1 : 0;
 }
@@ -5630,6 +5633,7 @@ static NSString *ds4_gpu_full_source(void) {
         @[@"DS4_METAL_GLM53_KDA_SOURCE",  @"metal/glm53_kda.metal"],
         @[@"DS4_METAL_IQ1S_GRID_SOURCE",  @"metal/iq1s_grid.metal"],
         @[@"DS4_METAL_IQ2XS_GRID_SOURCE", @"metal/iq2xs_grid.metal"],
+        @[@"DS4_METAL_IQ1S_GRID_GPU_SOURCE", @"metal/iq1s_grid_gpu.metal"],
         @[@"DS4_METAL_MOE_SOURCE",        @"metal/moe.metal"],
         @[@"DS4_METAL_DSV4_HC_SOURCE",    @"metal/dsv4_hc.metal"],
         @[@"DS4_METAL_UNARY_SOURCE",      @"metal/unary.metal"],
@@ -22344,6 +22348,55 @@ static int ds4_gpu_matmul_quant_impl_tensor(
     return 1;
 }
 
+int ds4_gpu_matmul_qk_grouped_tensor(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
+                                     uint64_t weight_offset, uint32_t weight_type, uint32_t group_in,
+                                     uint32_t group_out, uint32_t groups, const ds4_gpu_tensor *x) {
+    if (!g_initialized && !ds4_gpu_init()) return 0;
+    if (!out || !x || !model_map || !group_in || !group_out || !groups || groups > 64 ||
+        (group_in % 256u) || (weight_type != DS4_METAL_TENSOR_Q5_K && weight_type != DS4_METAL_TENSOR_Q6_K))
+        return 0;
+    uint64_t row_bytes = 0;
+    if (!ds4_gpu_quant_row_bytes(weight_type, group_in, &row_bytes)) return 0;
+    @autoreleasepool {
+        id<MTLBuffer> xbuf = ds4_gpu_tensor_buffer(x), outbuf = ds4_gpu_tensor_buffer(out);
+        if (!xbuf || !outbuf || ds4_gpu_tensor_bytes(x) < (uint64_t)groups * group_in * 4u ||
+            ds4_gpu_tensor_bytes(out) < (uint64_t)groups * group_out * 4u) return 0;
+        const uint64_t weight_bytes = (uint64_t)groups * group_out * row_bytes;
+        if (weight_offset > model_size || weight_bytes > model_size - weight_offset) return 0;
+        uint64_t inner_offset = 0;
+        id<MTLBuffer> wbuf = ds4_gpu_wrap_model_range(model_map, model_size, weight_offset, weight_bytes, &inner_offset);
+        if (!wbuf) return 0;
+        const bool q5 = weight_type == DS4_METAL_TENSOR_Q5_K;
+        id<MTLComputePipelineState> pipeline = q5 ?
+            ds4_gpu_hot_pipeline(g_glm_q5_k_down_f32_pipeline, "kernel_glm_q5_K_down_f32") :
+            ds4_gpu_hot_pipeline(g_glm_q6_k_down_f32_pipeline, "kernel_glm_q6_K_down_f32");
+        if (!pipeline) return 0;
+        /* groups act as tokens, each selecting its own group_out-row block */
+        ds4_gpu_glm_routed_moe_args args = {
+            .in_dim = group_in, .mid_dim = group_in, .out_dim = group_out,
+            .n_total_expert = groups, .n_expert_used = 1, .n_tokens = groups,
+            .mid_token_stride = group_in, .down_type = weight_type, .tp_world = 1,
+            .down_expert_bytes = (uint64_t)group_out * row_bytes, .down_row_bytes = row_bytes,
+        };
+        int32_t selected[64];
+        for (uint32_t i = 0; i < groups; i++) selected[i] = (int32_t)i;
+        int owned = 0;
+        id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
+        if (!cb) return 0;
+        const NSUInteger rows_ptg = q5 ? 8u : 4u;
+        id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+        [enc setComputePipelineState:pipeline];
+        [enc setBytes:&args length:sizeof(args) atIndex:0];
+        [enc setBuffer:wbuf offset:(NSUInteger)inner_offset atIndex:1];
+        [enc setBytes:selected length:groups * sizeof(int32_t) atIndex:2];
+        [enc setBuffer:xbuf offset:ds4_gpu_tensor_offset(x) atIndex:3];
+        [enc setBuffer:outbuf offset:ds4_gpu_tensor_offset(out) atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)group_out + rows_ptg - 1u) / rows_ptg, groups, 1)
+             threadsPerThreadgroup:MTLSizeMake(32, 2, 1)];
+        ds4_gpu_end_compute_encoder(cb, enc);
+        return ds4_gpu_finish_command_buffer(cb, owned, "grouped Q5_K/Q6_K matvec");
+    }
+}
 int ds4_gpu_matmul_quant_tensor(
         ds4_gpu_tensor       *out,
         const void             *model_map,
