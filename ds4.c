@@ -43523,7 +43523,13 @@ static bool ds41_attention_low_dense_batch(ds41_gpu_graph *g, const ds4_model *m
                                            const ds4_layer_weights *l, uint32_t count) {
     if (getenv("DS4_METAL_DISABLE_V41_DENSE_LOW_BATCH") || l->attn_output_a->type == DS4_TENSOR_Q8_0)
         return false;
-    enum { SUB = 512u, GD = 4096u, RANK = 1024u, NG = 8u };
+    enum { GD = 4096u, RANK = 1024u, NG = 8u };
+    /* Rows per permuted sub-chunk: scratch is SUB * 160 KiB. */
+    static uint32_t SUB;
+    if (!SUB) {
+        const char *env = getenv("DS4_V41_DENSE_LOW_SUB");
+        SUB = env && atoi(env) >= 64 && atoi(env) <= 8192 ? (uint32_t)atoi(env) : 512u;
+    }
     if (DS4_N_OUT_GROUP != NG || DS4_N_LORA_O != RANK) return false;
     if (!g->group_heads) {
         g->group_heads = ds4_gpu_tensor_alloc((uint64_t)SUB * NG * GD * sizeof(float));
