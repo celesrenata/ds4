@@ -3888,6 +3888,100 @@ template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs")]] kernel mul_mm_mp
 /* Small token tiles for 2..16-row verify batches (DSpark); partial tiles rely on the tensor extents. */
 template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs_n8")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<8, half, half4x4, ds4_dense_block_q5_K, 16, dequantize_dense_q5_K, float, float4x4, float>;
 template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs_n16")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<16, half, half4x4, ds4_dense_block_q5_K, 16, dequantize_dense_q5_K, float, float4x4, float>;
+/* Q5_K x 2..8 activation rows on the matrix units with the weights decoded in
+ * registers straight into the right-input cooperative tensor (no threadgroup
+ * staging). One simdgroup owns 16 weight rows and walks K in steps of 64; the
+ * cooperative layout gives each lane runs of 4 consecutive K for fixed rows,
+ * i.e. four packed qs nibbles plus four qh bits per run. 4 simdgroups per
+ * threadgroup on separate row tiles. Half-precision weights (as prefill). */
+template <bool RB, int KS>
+kernel void kernel_ds4_q5_K_coop_mt(
+        constant ds4_metal_args_mul_mm & args,
+        device const char * srcA,
+        device const char * srcB,
+        device       char * dst,
+        threadgroup float * red [[threadgroup(0)]],
+        uint3  tgpig [[threadgroup_position_in_grid]],
+        ushort tiitg [[thread_index_in_threadgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    constexpr int NR = 16, NK = 64, NT = 8;
+    const int K = args.ne00;
+    const int M = args.ne0;
+    const int N = args.ne1;
+    /* KS == 1: 4 simdgroups on 4 row tiles; KS == 4: 4 simdgroups split K of one row tile */
+    const int row0 = KS == 1 ? ((int)tgpig.x * 4 + (int)sgitg) * NR : (int)tgpig.x * NR;
+    if (KS == 1 && row0 >= M) return;
+    const int k_len = K / KS;
+    const int k_begin = KS == 1 ? 0 : (int)sgitg * k_len;
+    device float *ptrB = (device float *)srcB;
+    auto tB = tensor(ptrB, dextents<int32_t, 2>(K, N), array<int, 2>({1, (int)(args.nb11 / sizeof(float))}));
+    matmul2d<matmul2d_descriptor(NT, NR, NK, false, true, true, matmul2d_descriptor::mode::multiply_accumulate),
+             execution_simdgroup> mm;
+    auto rb = mm.get_right_input_cooperative_tensor<float, half, float>();
+    auto cT = mm.get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(tB)>, metal::remove_addrspace_t<decltype(rb)>, float>();
+    for (uint16_t i = 0; i < cT.get_capacity(); ++i) if (cT.is_valid_element(i)) cT[i] = 0.0f;
+    constexpr int NRUN = 8;   /* capacity 32 = 8 runs of 4 */
+    int run_k[NRUN], run_n[NRUN];
+    for (int j = 0; j < NRUN; ++j) {
+        auto ix = rb.get_multidimensional_index((uint16_t)(4 * j));
+        run_k[j] = ix[0];
+        run_n[j] = ix[1];
+    }
+    for (int loop_k = k_begin; loop_k < k_begin + k_len; loop_k += NK) {
+        for (int j = 0; j < NRUN; ++j) {
+            const int k = loop_k + run_k[j];
+            device const ds4_dense_block_q5_K *xb =
+                (device const ds4_dense_block_q5_K *)(srcA + (uint64_t)args.nb01 * (uint64_t)(row0 + run_n[j])) + k / 256;
+            const int jb = k % 256, sb = jb / 32, jj = jb % 32;
+            const uchar2 sm = ds4_dense_q4_K_scale_min(sb, 0, xb->scales);
+            const float dl = (float)xb->d * (float)sm.x;
+            const float ml = (float)xb->dmin * (float)sm.y;
+            const uint q4 = *(device const uint *)(xb->qs + (sb / 2) * 32 + jj);
+            const uint h4 = *(device const uint *)(xb->qh + jj);
+            const uint v = ((q4 >> (4u * (uint)(sb & 1))) & 0x0f0f0f0fu) | (((h4 >> (uint)sb) & 0x01010101u) << 4);
+            const float4 w = float4(as_type<uchar4>(v)) * dl - ml;
+            rb[4 * j + 0] = (half)w.x;
+            rb[4 * j + 1] = (half)w.y;
+            rb[4 * j + 2] = (half)w.z;
+            rb[4 * j + 3] = (half)w.w;
+        }
+        auto mB = tB.slice(loop_k, 0);
+        mm.run(mB, rb, cT);
+    }
+    if (KS > 1) {
+        /* partials [sg][t][r] in threadgroup memory, summed in simdgroup order */
+        auto tP = tensor(red + (int)sgitg * NR * NT, dextents<int32_t, 2>(NR, NT), array<int, 2>({1, NR}));
+        cT.store(tP);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tiitg < NR * NT) {
+            const int r = tiitg % NR, t = tiitg / NR;
+            float v = 0.0f;
+            for (int g = 0; g < KS; ++g) v += red[g * NR * NT + t * NR + r];
+            if (RB) {
+                uint bits = as_type<uint>(v);
+                if ((bits & 0x7f800000u) != 0x7f800000u) bits += 0x7fffu + ((bits >> 16u) & 1u);
+                v = as_type<float>(bits & 0xffff0000u);
+            }
+            if (t < N && row0 + r < M) ((device float *)dst)[(uint64_t)t * M + row0 + r] = v;
+        }
+        return;
+    }
+    if (RB) {
+        for (uint16_t i = 0; i < cT.get_capacity(); ++i) {
+            if (!cT.is_valid_element(i)) continue;
+            uint bits = as_type<uint>(cT[i]);
+            if ((bits & 0x7f800000u) != 0x7f800000u) bits += 0x7fffu + ((bits >> 16u) & 1u);
+            cT[i] = as_type<float>(bits & 0xffff0000u);
+        }
+    }
+    auto tD = tensor((device float *)dst, dextents<int32_t, 2>(M, N), array<int, 2>({1, M}));
+    auto mD = tD.slice(row0, 0);
+    cT.store(mD);
+}
+template [[host_name("kernel_ds4_q5_K_coop_mt")]] kernel decltype(kernel_ds4_q5_K_coop_mt<false, 1>) kernel_ds4_q5_K_coop_mt<false, 1>;
+template [[host_name("kernel_ds4_q5_K_coop_mt_bf16")]] kernel decltype(kernel_ds4_q5_K_coop_mt<true, 1>) kernel_ds4_q5_K_coop_mt<true, 1>;
+template [[host_name("kernel_ds4_q5_K_coop_mt_ks4")]] kernel decltype(kernel_ds4_q5_K_coop_mt<false, 4>) kernel_ds4_q5_K_coop_mt<false, 4>;
+template [[host_name("kernel_ds4_q5_K_coop_mt_ks4_bf16")]] kernel decltype(kernel_ds4_q5_K_coop_mt<true, 4>) kernel_ds4_q5_K_coop_mt<true, 4>;
 template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs_n64")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<64, half, half4x4, ds4_dense_block_q5_K, 16, dequantize_dense_q5_K, float, float4x4, float>;
 template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs_n128")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<128, half, half4x4, ds4_dense_block_q5_K, 16, dequantize_dense_q5_K, float, float4x4, float>;
 template [[host_name("kernel_mul_mm_q6_K_f32_nax_direct_rhs")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<32, half, half4x4, ds4_dense_block_q6_K, 16, dequantize_dense_q6_K, float, float4x4, float>;
