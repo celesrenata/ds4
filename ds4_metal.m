@@ -22218,7 +22218,21 @@ static int ds4_gpu_matmul_quant_impl_tensor(
             (in_dim % 256u) == 0 &&
             getenv("DS4_METAL_DISABLE_QK_SIMD_MV") == NULL) {
             const bool q5 = weight_type == DS4_METAL_TENSOR_Q5_K;
-            id<MTLComputePipelineState> pipeline = q5 ?
+            /* Vectorized dense Q5_K (DS4_Q5_MV_NR0 = 2|4|8 rows per simdgroup, 0 = old kernel). */
+            static int q5_nr0 = -1;
+            if (q5_nr0 < 0) {
+                const char *e = getenv("DS4_Q5_MV_NR0");
+                q5_nr0 = e ? atoi(e) : 2;
+                if (q5_nr0 != 2 && q5_nr0 != 4 && q5_nr0 != 8) q5_nr0 = 0;
+            }
+            id<MTLComputePipelineState> pipeline = nil;
+            if (q5 && q5_nr0) {
+                char q5name[48];
+                snprintf(q5name, sizeof(q5name), "kernel_ds4_q5_K_mv_f32_r%d", q5_nr0);
+                pipeline = ds4_gpu_get_pipeline(q5name);
+            }
+            const bool q5_vec = pipeline != nil;
+            if (!pipeline) pipeline = q5 ?
                 ds4_gpu_hot_pipeline(g_glm_q5_k_down_f32_pipeline, "kernel_glm_q5_K_down_f32") :
                 ds4_gpu_hot_pipeline(g_glm_q6_k_down_f32_pipeline, "kernel_glm_q6_K_down_f32");
             if (pipeline) {
@@ -22237,7 +22251,7 @@ static int ds4_gpu_matmul_quant_impl_tensor(
                 };
                 const int32_t expert = 0;
                 /* Two SIMD groups of N_R0_Q5_K = 4 or N_R0_Q6_K = 2 rows. */
-                const NSUInteger rows_ptg = q5 ? 8u : 4u;
+                const NSUInteger rows_ptg = q5_vec ? 2u * (NSUInteger)q5_nr0 : q5 ? 8u : 4u;
                 id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
                 [enc setComputePipelineState:pipeline];
                 [enc setBytes:&args length:sizeof(args) atIndex:0];
@@ -22367,7 +22381,16 @@ int ds4_gpu_matmul_qk_grouped_tensor(ds4_gpu_tensor *out, const void *model_map,
         id<MTLBuffer> wbuf = ds4_gpu_wrap_model_range(model_map, model_size, weight_offset, weight_bytes, &inner_offset);
         if (!wbuf) return 0;
         const bool q5 = weight_type == DS4_METAL_TENSOR_Q5_K;
-        id<MTLComputePipelineState> pipeline = q5 ?
+        const char *q5e = getenv("DS4_Q5_MV_NR0");
+        const int q5_nr0 = q5e ? atoi(q5e) : 2;
+        id<MTLComputePipelineState> pipeline = nil;
+        if (q5 && (q5_nr0 == 2 || q5_nr0 == 4 || q5_nr0 == 8)) {
+            char q5name[48];
+            snprintf(q5name, sizeof(q5name), "kernel_ds4_q5_K_mv_f32_r%d", q5_nr0);
+            pipeline = ds4_gpu_get_pipeline(q5name);
+        }
+        const bool q5_vec = pipeline != nil;
+        if (!pipeline) pipeline = q5 ?
             ds4_gpu_hot_pipeline(g_glm_q5_k_down_f32_pipeline, "kernel_glm_q5_K_down_f32") :
             ds4_gpu_hot_pipeline(g_glm_q6_k_down_f32_pipeline, "kernel_glm_q6_K_down_f32");
         if (!pipeline) return 0;
@@ -22383,7 +22406,7 @@ int ds4_gpu_matmul_qk_grouped_tensor(ds4_gpu_tensor *out, const void *model_map,
         int owned = 0;
         id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
         if (!cb) return 0;
-        const NSUInteger rows_ptg = q5 ? 8u : 4u;
+        const NSUInteger rows_ptg = q5_vec ? 2u * (NSUInteger)q5_nr0 : q5 ? 8u : 4u;
         id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
         [enc setComputePipelineState:pipeline];
         [enc setBytes:&args length:sizeof(args) atIndex:0];
