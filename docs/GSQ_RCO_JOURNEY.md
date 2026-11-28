@@ -227,3 +227,12 @@ Outcome of the outside-review list:
 - (2) Matrix-unit verify: cooperative Q5_K, grid compaction and the one-token grouped path are kept (DSpark 26 -> 36-38 tok/s over this work), but DSpark still trails plain decode by about 10%.
 - (3) The Q5_K repack and (4) the IQ1_M lookup tables measured no gain.
 - Plain decode is unchanged by this round at about 39-42 tok/s. Its time is in Q5_K (about 47%) and the experts (about 33%), both near the limits of their current access patterns for these matrix sizes.
+## 2025-11-28 DSpark verify restructure: batched attention probe (negative)
+- Verify rows are copies of the session graph at consecutive positions, attended one by one with the decode attention kernels. Commit restores rejected rows' raw KV windows and the compressor pool state from per-row snapshots, which `ds41_attention_publish` takes under `verify_prefix`. The batched (prefill) path keeps only the final pool state, so using it for verify would need per-row pool snapshots.
+- Timing probe before doing that work: verify rows forced through `ds41_attention_batch`, with the Coder's batched output projection. DSpark fell from 34.2-37.1 to 31.7-32.0 tok/s; verify time per run rose from 4.6-5.0 s to 5.7 s. The batched path stages up to 127 previous KV rows into `raw_prefill` and uses kernels sized for long prefill, so at 2-3 rows it costs more than per-row decode attention. Reverted.
+- DSpark economics on the 2.9K prompt, confidence 0.6:
+  - 140 cycles for 256 tokens; 64 cycles without a draft.
+  - Draft lengths 1:30, 2:30, 3:10, 4:1, 5:5, so 225 verified rows in 76 verify cycles.
+  - Verify costs about 21 ms per row against about 25 ms per plain token. The dense weights are already shared across rows; experts (union of routes), F32 HC mixers, Q8_0 rows and attention each grow almost linearly with rows.
+  - Drafting costs about 8.8 ms per draft.
+  - Even an ideal 2-row verify (1.2x a decode step) gives about 1.83 tokens per (30 + 8.8) ms, about 47 tok/s, against 39-42 plain. The ceiling is set by about one surviving draft per cycle plus the drafter's cost.
