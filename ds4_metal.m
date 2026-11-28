@@ -49,7 +49,9 @@ enum {
     DS4_METAL_TENSOR_Q6_K    = 14,
     DS4_METAL_TENSOR_Q8_K    = 15,
     DS4_METAL_TENSOR_IQ2_XXS = 16,
+    DS4_METAL_TENSOR_IQ2_XS  = 17,
     DS4_METAL_TENSOR_IQ1_S   = 19,
+    DS4_METAL_TENSOR_IQ1_M   = 29,
     DS4_METAL_TENSOR_MXFP4   = 39,
 };
 
@@ -5626,6 +5628,7 @@ static NSString *ds4_gpu_full_source(void) {
         @[@"DS4_METAL_DEEPSEEK4_VISION_SOURCE", @"metal/deepseek4_vision.metal"],
         @[@"DS4_METAL_GLM53_KDA_SOURCE",  @"metal/glm53_kda.metal"],
         @[@"DS4_METAL_IQ1S_GRID_SOURCE",  @"metal/iq1s_grid.metal"],
+        @[@"DS4_METAL_IQ2XS_GRID_SOURCE", @"metal/iq2xs_grid.metal"],
         @[@"DS4_METAL_MOE_SOURCE",        @"metal/moe.metal"],
         @[@"DS4_METAL_DSV4_HC_SOURCE",    @"metal/dsv4_hc.metal"],
         @[@"DS4_METAL_UNARY_SOURCE",      @"metal/unary.metal"],
@@ -34323,6 +34326,8 @@ static uint32_t ds4_gpu_routed_mv_nr0(uint32_t type) {
     /* Must match N_R0_IQ1_S. Two rows per SIMD group decode V4.1 Q1 routed
      * experts ~1.5% faster than four on M5 Max; per-row sums are unchanged. */
     case DS4_METAL_TENSOR_IQ1_S:   return 2;
+    case DS4_METAL_TENSOR_IQ1_M:   return 2; /* N_R0_IQ1_M */
+    case DS4_METAL_TENSOR_IQ2_XS:  return 2; /* N_R0_IQ2_XS */
     default:                       return 0;
     }
 }
@@ -34331,6 +34336,8 @@ static const char *ds4_gpu_metal_tensor_type_name(uint32_t type) {
     switch (type) {
     case DS4_METAL_TENSOR_IQ2_XXS: return "iq2_xxs";
     case DS4_METAL_TENSOR_IQ1_S:   return "iq1_s";
+    case DS4_METAL_TENSOR_IQ1_M:   return "iq1_m";
+    case DS4_METAL_TENSOR_IQ2_XS:  return "iq2_xs";
     case DS4_METAL_TENSOR_Q2_K:    return "q2_k";
     case DS4_METAL_TENSOR_Q4_K:    return "q4_k";
     case DS4_METAL_TENSOR_Q5_K:    return "q5_k";
@@ -34443,6 +34450,8 @@ static id<MTLComputePipelineState> ds4_gpu_routed_mv_pipeline(uint32_t type) {
         return ds4_gpu_get_mul_mv_pipeline("kernel_mul_mv_id_q8_K_f32", 2);
     case DS4_METAL_TENSOR_IQ2_XXS: return g_moe_mul_mv_id_iq2_xxs_pipeline;
     case DS4_METAL_TENSOR_IQ1_S:   return g_moe_mul_mv_id_iq1_s_pipeline;
+    case DS4_METAL_TENSOR_IQ1_M:   return ds4_gpu_get_mul_mv_pipeline("kernel_mul_mv_id_iq1_m_f32", 2);
+    case DS4_METAL_TENSOR_IQ2_XS:  return ds4_gpu_get_mul_mv_pipeline("kernel_mul_mv_id_iq2_xs_f32", 2);
     case DS4_METAL_TENSOR_Q2_K:    return g_moe_mul_mv_id_q2_k_pipeline;
     case DS4_METAL_TENSOR_Q4_K:    return g_moe_mul_mv_id_q4_k_pipeline;
     case DS4_METAL_TENSOR_MXFP4:   return g_moe_mul_mv_id_mxfp4_pipeline;
@@ -34467,6 +34476,10 @@ static id<MTLComputePipelineState> ds4_gpu_routed_mm_pipeline(uint32_t type) {
         return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_iq2_xxs_f32", false);
     case DS4_METAL_TENSOR_IQ1_S:
         return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_iq1_s_f32", false);
+    case DS4_METAL_TENSOR_IQ1_M:
+        return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_iq1_m_f32", false);
+    case DS4_METAL_TENSOR_IQ2_XS:
+        return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_iq2_xs_f32", false);
     case DS4_METAL_TENSOR_Q2_K:
         return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_q2_K_f32", false);
     case DS4_METAL_TENSOR_Q4_K:
@@ -34505,6 +34518,10 @@ static id<MTLComputePipelineState> ds4_gpu_routed_mm_f16_rhs_pipeline(uint32_t t
         return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_iq2_xxs_f16", false);
     case DS4_METAL_TENSOR_IQ1_S:
         return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_iq1_s_f16", false);
+    case DS4_METAL_TENSOR_IQ1_M:
+        return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_iq1_m_f16", false);
+    case DS4_METAL_TENSOR_IQ2_XS:
+        return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_iq2_xs_f16", false);
     case DS4_METAL_TENSOR_Q2_K:
         return ds4_gpu_get_mul_mm_id_pipeline("kernel_mul_mm_id_q2_K_f16", false);
     case DS4_METAL_TENSOR_Q4_K:

@@ -1668,3 +1668,12 @@ gguf-tools/quality-testing/score_official_verify.o: gguf-tools/quality-testing/s
 
 gguf-tools/quality-testing/score_official_verify: gguf-tools/quality-testing/score_official_verify.o ds4_verify_test_hooks.o $(filter-out ds4.o,$(CORE_OBJS)) rax.o ds4_gpu_args.o
 	$(if $(filter Darwin,$(UNAME_S)),$(CC) $(CFLAGS),$(DS4_LINK)) -o $@ $^ $(if $(filter Darwin,$(UNAME_S)),$(METAL_LDLIBS),$(DS4_LINK_LIBS))
+
+tests/test_metal_coder_experts.o: tests/test_metal_coder_experts.c ds4_gpu.h
+	$(CC) $(CFLAGS) -fno-fast-math -I. -c -o $@ $<
+tests/test_metal_coder_experts: tests/test_metal_coder_experts.o $(CORE_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
+.PHONY: test-metal-coder-experts
+# Fixture: python3 tests/coder_expert_fixture.py CODER_DIR docs/data/coder_manifest.json LLAMA_CPP_DIR /tmp/coder_experts.fixture
+test-metal-coder-experts: tests/test_metal_coder_experts
+	./tests/test_metal_coder_experts $${DS4_CODER_EXPERT_FIXTURE:-/tmp/coder_experts.fixture}
