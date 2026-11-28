@@ -102,9 +102,29 @@ static uint64_t g_timeline_seq;
 static NSMutableDictionary<NSNumber *, NSString *> *g_timeline_pso_names;
 static id<MTLCounterSet> g_timeline_counter_set;
 static BOOL g_timeline_encoder_hooked;
+/* DS4_METAL_SKIP_KERNELS=sub1,sub2: diagnostic ablation. Dispatches of any
+ * pipeline whose function name contains one of the substrings are dropped, so
+ * a timing run shows what that work costs in a normal (non-timeline) run.
+ * Output is meaningless while it is set. */
+static BOOL g_skip_enabled;
+static BOOL g_skip_now;
+static char g_skip_list[1024];
+/* DS4_METAL_DUP_KERNELS=sub1,...: dispatch matching (idempotent) kernels twice;
+ * the added time is their real cost without changing any value. */
+static BOOL g_dup_now;
+static char g_dup_list[1024];
+static BOOL g_pso_name_hooked;
+static BOOL ds4_gpu_list_matches(const char *list, const char *name) {
+    if (!name || !list[0]) return NO;
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "%s", list);
+    for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ","))
+        if (*tok && strstr(name, tok)) return YES;
+    return NO;
+}
 
 static void ds4_gpu_timeline_note_pso_name(id pso, NSString *name) {
-    if (!g_timeline_enabled || !pso || !name) return;
+    if ((!g_timeline_enabled && !g_skip_enabled) || !pso || !name) return;
     pthread_mutex_lock(&g_timeline_mutex);
     if (!g_timeline_pso_names) g_timeline_pso_names = [NSMutableDictionary dictionary];
     g_timeline_pso_names[@((uintptr_t)pso)] = name;
@@ -149,6 +169,14 @@ static ds4_timeline_rec *ds4_gpu_timeline_current_rec(void) {
 }
 - (void)ds4_tl_setComputePipelineState:(id<MTLComputePipelineState>)pso {
     [self ds4_tl_setComputePipelineState:pso];
+    if (g_skip_enabled) {
+        NSString *sname = nil;
+        pthread_mutex_lock(&g_timeline_mutex);
+        if (g_timeline_pso_names) sname = g_timeline_pso_names[@((uintptr_t)pso)];
+        pthread_mutex_unlock(&g_timeline_mutex);
+        g_skip_now = ds4_gpu_list_matches(g_skip_list, sname ? [sname UTF8String] : NULL);
+        g_dup_now = ds4_gpu_list_matches(g_dup_list, sname ? [sname UTF8String] : NULL);
+    }
     ds4_timeline_rec *rec = ds4_gpu_timeline_current_rec();
     if (!rec) return;
     NSString *name = nil;
@@ -165,7 +193,13 @@ static ds4_timeline_rec *ds4_gpu_timeline_current_rec(void) {
     }
 }
 - (void)ds4_tl_dispatchThreadgroups:(MTLSize)tg threadsPerThreadgroup:(MTLSize)tpt {
+    if (g_skip_enabled && g_skip_now) return;
     [self ds4_tl_dispatchThreadgroups:tg threadsPerThreadgroup:tpt];
+    if (g_skip_enabled && g_dup_now) {
+        if ([(id<MTLComputeCommandEncoder>)self dispatchType] == MTLDispatchTypeConcurrent)
+            [(id<MTLComputeCommandEncoder>)self memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        [self ds4_tl_dispatchThreadgroups:tg threadsPerThreadgroup:tpt];
+    }
     ds4_timeline_rec *rec = ds4_gpu_timeline_current_rec();
     if (!rec) return;
     if (rec->n_dispatch == 0) {
@@ -175,7 +209,13 @@ static ds4_timeline_rec *ds4_gpu_timeline_current_rec(void) {
     rec->n_dispatch++;
 }
 - (void)ds4_tl_dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)tpt {
+    if (g_skip_enabled && g_skip_now) return;
     [self ds4_tl_dispatchThreads:threads threadsPerThreadgroup:tpt];
+    if (g_skip_enabled && g_dup_now) {
+        if ([(id<MTLComputeCommandEncoder>)self dispatchType] == MTLDispatchTypeConcurrent)
+            [(id<MTLComputeCommandEncoder>)self memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        [self ds4_tl_dispatchThreads:threads threadsPerThreadgroup:tpt];
+    }
     ds4_timeline_rec *rec = ds4_gpu_timeline_current_rec();
     if (!rec) return;
     if (rec->n_dispatch == 0) {
@@ -204,12 +244,32 @@ static void ds4_gpu_timeline_swizzle(Class cls, SEL orig, SEL repl) {
     }
 }
 
+static void ds4_gpu_hook_pso_names(id<MTLDevice> device) {
+    if (g_pso_name_hooked || !device) return;
+    g_pso_name_hooked = YES;
+    Class dev_cls = object_getClass(device);
+    ds4_gpu_timeline_swizzle(dev_cls,
+        @selector(newComputePipelineStateWithFunction:error:),
+        @selector(ds4_tl_newComputePipelineStateWithFunction:error:));
+    ds4_gpu_timeline_swizzle(dev_cls,
+        @selector(newComputePipelineStateWithDescriptor:options:reflection:error:),
+        @selector(ds4_tl_newComputePipelineStateWithDescriptor:options:reflection:error:));
+}
 /* Called once the device exists: opens the log and hooks pipeline creation so
  * every pipeline made afterwards has a kernel name. */
 static void ds4_gpu_timeline_probe(id<MTLDevice> device) {
     static int probed;
     if (probed) return;
     probed = 1;
+    const char *skip = getenv("DS4_METAL_SKIP_KERNELS");
+    const char *dup = getenv("DS4_METAL_DUP_KERNELS");
+    if (((skip && skip[0]) || (dup && dup[0])) && device) {
+        if (skip) snprintf(g_skip_list, sizeof(g_skip_list), "%s", skip);
+        if (dup) snprintf(g_dup_list, sizeof(g_dup_list), "%s", dup);
+        g_skip_enabled = YES;
+        ds4_gpu_hook_pso_names(device);
+        fprintf(stderr, "ds4: DIAGNOSTIC skip [%s] duplicate [%s]\n", g_skip_list, g_dup_list);
+    }
     const char *path = getenv("DS4_METAL_ENCODER_TIMELINE");
     if (!path || !path[0] || !device) return;
     g_timeline_file = fopen(path, "a");
@@ -228,13 +288,7 @@ static void ds4_gpu_timeline_probe(id<MTLDevice> device) {
         return;
     }
     g_timeline_enabled = YES;
-    Class dev_cls = object_getClass(device);
-    ds4_gpu_timeline_swizzle(dev_cls,
-        @selector(newComputePipelineStateWithFunction:error:),
-        @selector(ds4_tl_newComputePipelineStateWithFunction:error:));
-    ds4_gpu_timeline_swizzle(dev_cls,
-        @selector(newComputePipelineStateWithDescriptor:options:reflection:error:),
-        @selector(ds4_tl_newComputePipelineStateWithDescriptor:options:reflection:error:));
+    ds4_gpu_hook_pso_names(device);
     fprintf(g_timeline_file, "# ds4 encoder timeline; slide=0x%llx pid=%d\n",
             (unsigned long long)_dyld_get_image_vmaddr_slide(0), (int)getpid());
     fprintf(g_timeline_file, "# B <seq> <n_encoders> <gpu_start_ns> <gpu_end_ns>\n");
@@ -2096,7 +2150,23 @@ static id<MTLCommandBuffer> ds4_gpu_command_buffer(int *owned) {
     return cb;
 }
 
+/* Overlap section (ds4_gpu_section_*): a concurrent encoder in which every
+ * dispatch is preceded by a buffer barrier unless the caller marked it as
+ * independent of what came before (ds4_gpu_section_overlap_next). Helpers that
+ * emit several dependent dispatches therefore stay ordered without changes. */
+static BOOL g_conc_section;
+static BOOL g_conc_overlap_next;
+static id<MTLComputeCommandEncoder> ds4_gpu_compute_encoder_raw(id<MTLCommandBuffer> cb);
 static id<MTLComputeCommandEncoder> ds4_gpu_compute_encoder(id<MTLCommandBuffer> cb) {
+    id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder_raw(cb);
+    if (g_conc_section && enc && g_batch_cb && cb == g_batch_cb) {
+        if (!g_conc_overlap_next && enc.dispatchType == MTLDispatchTypeConcurrent)
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        g_conc_overlap_next = NO;
+    }
+    return enc;
+}
+static id<MTLComputeCommandEncoder> ds4_gpu_compute_encoder_raw(id<MTLCommandBuffer> cb) {
     if (g_batch_cb && cb == g_batch_cb) {
         g_batch_has_work = YES;
         if (g_timeline_enabled && g_timeline_batch) {
@@ -2117,10 +2187,13 @@ static id<MTLComputeCommandEncoder> ds4_gpu_compute_encoder(id<MTLCommandBuffer>
             g_batch_enc = g_batch_encoder_concurrent
                 ? [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]
                 : [cb computeCommandEncoder];
+            if (g_skip_enabled) ds4_gpu_timeline_hook_encoder(g_batch_enc);
         }
         return g_batch_enc;
     }
-    return [cb computeCommandEncoder];
+    id<MTLComputeCommandEncoder> plain = [cb computeCommandEncoder];
+    if (g_skip_enabled) ds4_gpu_timeline_hook_encoder(plain);
+    return plain;
 }
 
 static void ds4_gpu_end_compute_encoder(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc) {
@@ -48681,6 +48754,13 @@ int ds4_gpu_dsv41_hc_project(ds4_gpu_tensor *mix, const ds4_gpu_tensor *residual
                                               n, mix_dim, eps);
 }
 
+static int ds4_gpu_dsv41_hc_block_input_rows_impl(ds4_gpu_tensor *mix, ds4_gpu_tensor *x, ds4_gpu_tensor *norm,
+                                      ds4_gpu_tensor *split, const ds4_gpu_tensor *stream,
+                                      const ds4_gpu_tensor *pre, const void *model_map, uint64_t model_size,
+                                      uint64_t fn_offset, uint64_t scale_offset, uint64_t base_offset,
+                                      uint64_t norm_offset, uint32_t n, uint32_t mix_dim, uint32_t n_embd,
+                                      uint32_t n_hc, uint32_t sinkhorn_iters, float hc_eps, float norm_eps,
+                                      uint32_t rows, uint32_t pre_stride, int f32_weights);
 int ds4_gpu_dsv41_hc_block_input_rows(ds4_gpu_tensor *mix, ds4_gpu_tensor *x, ds4_gpu_tensor *norm,
                                       ds4_gpu_tensor *split, const ds4_gpu_tensor *stream,
                                       const ds4_gpu_tensor *pre, const void *model_map, uint64_t model_size,
@@ -48688,7 +48768,29 @@ int ds4_gpu_dsv41_hc_block_input_rows(ds4_gpu_tensor *mix, ds4_gpu_tensor *x, ds
                                       uint64_t norm_offset, uint32_t n, uint32_t mix_dim, uint32_t n_embd,
                                       uint32_t n_hc, uint32_t sinkhorn_iters, float hc_eps, float norm_eps,
                                       uint32_t rows, uint32_t pre_stride) {
-    static id<MTLComputePipelineState> pipeline;
+    return ds4_gpu_dsv41_hc_block_input_rows_impl(mix, x, norm, split, stream, pre, model_map, model_size,
+        fn_offset, scale_offset, base_offset, norm_offset, n, mix_dim, n_embd, n_hc, sinkhorn_iters,
+        hc_eps, norm_eps, rows, pre_stride, 0);
+}
+int ds4_gpu_dsv41_hc_block_input_rows_f32(ds4_gpu_tensor *mix, ds4_gpu_tensor *x, ds4_gpu_tensor *norm,
+                                      ds4_gpu_tensor *split, const ds4_gpu_tensor *stream,
+                                      const ds4_gpu_tensor *pre, const void *model_map, uint64_t model_size,
+                                      uint64_t fn_offset, uint64_t scale_offset, uint64_t base_offset,
+                                      uint64_t norm_offset, uint32_t n, uint32_t mix_dim, uint32_t n_embd,
+                                      uint32_t n_hc, uint32_t sinkhorn_iters, float hc_eps, float norm_eps,
+                                      uint32_t rows, uint32_t pre_stride) {
+    return ds4_gpu_dsv41_hc_block_input_rows_impl(mix, x, norm, split, stream, pre, model_map, model_size,
+        fn_offset, scale_offset, base_offset, norm_offset, n, mix_dim, n_embd, n_hc, sinkhorn_iters,
+        hc_eps, norm_eps, rows, pre_stride, 1);
+}
+static int ds4_gpu_dsv41_hc_block_input_rows_impl(ds4_gpu_tensor *mix, ds4_gpu_tensor *x, ds4_gpu_tensor *norm,
+                                      ds4_gpu_tensor *split, const ds4_gpu_tensor *stream,
+                                      const ds4_gpu_tensor *pre, const void *model_map, uint64_t model_size,
+                                      uint64_t fn_offset, uint64_t scale_offset, uint64_t base_offset,
+                                      uint64_t norm_offset, uint32_t n, uint32_t mix_dim, uint32_t n_embd,
+                                      uint32_t n_hc, uint32_t sinkhorn_iters, float hc_eps, float norm_eps,
+                                      uint32_t rows, uint32_t pre_stride, int f32_weights) {
+    static id<MTLComputePipelineState> pipeline_f16, pipeline_f32;
     enum { max_rows = 8, row_words = 64 };   /* per row: the count and 32 partial sums, line-aligned */
     if (!g_initialized && !ds4_gpu_init()) return 0;
     /* the norm/mix half needs the 1024-thread norm and an empty matvec tail */
@@ -48699,7 +48801,7 @@ int ds4_gpu_dsv41_hc_block_input_rows(ds4_gpu_tensor *mix, ds4_gpu_tensor *x, ds
         const uint64_t mix_hc = 2ull * n_hc + (uint64_t)n_hc * n_hc;
         const uint64_t mix_bytes = mix_hc * sizeof(float);
         const uint64_t row_bytes = (uint64_t)n_embd * sizeof(float);
-        const uint64_t weight_bytes = (uint64_t)n * sizeof(uint16_t) * mix_dim;
+        const uint64_t weight_bytes = (uint64_t)n * (f32_weights ? sizeof(float) : sizeof(uint16_t)) * mix_dim;
         if (fn_offset > model_size || weight_bytes > model_size - fn_offset ||
             scale_offset > model_size || 3u * sizeof(float) > model_size - scale_offset ||
             base_offset > model_size || mix_bytes > model_size - base_offset ||
@@ -48714,7 +48816,9 @@ int ds4_gpu_dsv41_hc_block_input_rows(ds4_gpu_tensor *mix, ds4_gpu_tensor *x, ds
         id<MTLBuffer> basebuf = ds4_gpu_wrap_model_range(model_map, model_size, base_offset, mix_bytes, &base_inner);
         id<MTLBuffer> normwbuf = ds4_gpu_wrap_model_range(model_map, model_size, norm_offset, row_bytes, &norm_inner);
         if (!fnbuf || !scalebuf || !basebuf || !normwbuf) return 0;
-        if (!pipeline) pipeline = ds4_gpu_get_pipeline("kernel_dsv41_hc_block_input");
+        if (!pipeline_f16) pipeline_f16 = ds4_gpu_get_pipeline("kernel_dsv41_hc_block_input");
+        if (f32_weights && !pipeline_f32) pipeline_f32 = ds4_gpu_get_pipeline("kernel_dsv41_hc_block_input_f32");
+        id<MTLComputePipelineState> pipeline = f32_weights ? pipeline_f32 : pipeline_f16;
         /* the arrival counters live with the other completion buffers, which a
          * failed command buffer drops */
         if (!g_dsv4_completion_cache) return 0;
@@ -56418,4 +56522,24 @@ int ds4_gpu_round_bf16_end(void) {
     g_q5_round_bf16_request = 0;
     g_q5_round_bf16_done = 0;
     return done;
+}
+
+int ds4_gpu_section_begin(void) {
+    if (!g_batch_cb || g_batch_encoder_concurrent || g_conc_section || g_parallel_q8_pending ||
+        !getenv("DS4_METAL_OVERLAP_SECTION")) return 0;   /* opt-in: neutral on the Coder FFN */
+    ds4_gpu_close_batch_encoder();
+    g_batch_encoder_concurrent = YES;
+    g_conc_section = YES;
+    g_conc_overlap_next = YES;   /* the encoder boundary already orders the first dispatch */
+    return 1;
+}
+void ds4_gpu_section_overlap_next(void) {
+    if (g_conc_section) g_conc_overlap_next = YES;
+}
+void ds4_gpu_section_end(void) {
+    if (!g_conc_section) return;
+    ds4_gpu_close_batch_encoder();
+    g_batch_encoder_concurrent = NO;
+    g_conc_section = NO;
+    g_conc_overlap_next = NO;
 }

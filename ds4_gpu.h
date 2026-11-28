@@ -81,6 +81,16 @@ int ds4_gpu_tensor_read(const ds4_gpu_tensor *tensor, uint64_t offset, void *dat
 int ds4_gpu_dsv41_shared_swiglu_q5_K(ds4_gpu_tensor *mid, const void *model_map, uint64_t model_size,
                                      uint64_t gate_offset, uint64_t up_offset, uint32_t in_dim,
                                      uint32_t out_dim, const ds4_gpu_tensor *x, float clamp);
+int ds4_gpu_dsv41_hc_block_input_rows_f32(ds4_gpu_tensor *mix, ds4_gpu_tensor *x, ds4_gpu_tensor *norm,
+                                      ds4_gpu_tensor *split, const ds4_gpu_tensor *stream,
+                                      const ds4_gpu_tensor *pre, const void *model_map, uint64_t model_size,
+                                      uint64_t fn_offset, uint64_t scale_offset, uint64_t base_offset,
+                                      uint64_t norm_offset, uint32_t n, uint32_t mix_dim, uint32_t n_embd,
+                                      uint32_t n_hc, uint32_t sinkhorn_iters, float hc_eps, float norm_eps,
+                                      uint32_t rows, uint32_t pre_stride);
+int ds4_gpu_section_begin(void);
+void ds4_gpu_section_overlap_next(void);
+void ds4_gpu_section_end(void);
 void ds4_gpu_round_bf16_begin(void);
 int ds4_gpu_round_bf16_end(void);
 int ds4_gpu_matmul_quant_bf16_tensor(

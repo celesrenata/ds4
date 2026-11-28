@@ -43423,6 +43423,12 @@ static bool ds41_hc_mix(ds41_gpu_graph *g, const ds4_model *m,
                                           fn->abs_offset, scale->abs_offset, base->abs_offset, norm->abs_offset,
                                           DS4_N_HC * DS4_N_EMBD, 24u, DS4_N_EMBD, DS4_N_HC,
                                           DS4_N_HC_SINKHORN_ITER, DS4_HC_EPS, DS4_RMS_EPS, 1u, DS4_N_HC)) return true;
+    /* GSQ-RCO Coder: F32 hc_fn through the same one-dispatch kernel */
+    if (fn->type == DS4_TENSOR_F32 && !ds41_hc_block_input_off() && !getenv("DS4_METAL_DISABLE_V41_HC_INPUT_F32") &&
+        ds4_gpu_dsv41_hc_block_input_rows_f32(g->mix, g->x, g->norm, split, residual, pre, m->map, m->size,
+                                              fn->abs_offset, scale->abs_offset, base->abs_offset, norm->abs_offset,
+                                              DS4_N_HC * DS4_N_EMBD, 24u, DS4_N_EMBD, DS4_N_HC,
+                                              DS4_N_HC_SINKHORN_ITER, DS4_HC_EPS, DS4_RMS_EPS, 1u, DS4_N_HC)) return true;
     if (!((fn->type == DS4_TENSOR_F16 &&
            ds4_gpu_dsv41_hc_project(g->mix, residual, m->map, m->size, fn->abs_offset,
                                     DS4_N_HC * DS4_N_EMBD, 24u, DS4_RMS_EPS)) ||
@@ -44068,6 +44074,44 @@ static bool ds41_moe_partial(ds41_gpu_graph *g, const ds4_model *m,
     const ds4_tensor *bias = ds41_image_at(g, g->pos) ? l->ffn_exp_probs_vl : l->ffn_exp_probs_b;
     if (!bias) return false;
 #ifdef __APPLE__
+    /* GSQ-RCO Coder, one GPU: the same calls as below, encoded by dependency
+     * level in an overlap section so the router chain (logits, then a single-
+     * threadgroup selection) runs beside the shared expert's gate/up/SwiGLU:
+     * L0 logits | shared gate | shared up; L1 router_one | SwiGLU; then the
+     * routed experts. Every other dispatch keeps a barrier before it. */
+    if (g_ds4_gsq_rco_coder && g->tp_world == 1 && !g->quality && !g->streaming && !shared_down &&
+        !g->hc_ffn_deferred && !getenv("DS4_V41_ROUTE_LOG") &&
+        l->ffn_gate_shexp->type == DS4_TENSOR_Q5_K && l->ffn_up_shexp->type == DS4_TENSOR_Q5_K &&
+        ds4_gpu_section_begin()) {
+        ds4_gpu_tensor *router_w16 = ds41_router_bf16(m, l, il);
+        g->shared_mid_rounded = false;
+        bool ok = router_w16 ?
+            ds4_gpu_matmul_bf16_weights_tensor(g->route_logits, router_w16, l->ffn_gate_inp->dim[0],
+                                               l->ffn_gate_inp->dim[1], g->norm) != 0 :
+            ds41_matmul(g->route_logits, m, l->ffn_gate_inp, g->norm, false);
+        if (ok) { ds4_gpu_section_overlap_next(); ok = ds41_matmul(g->shared_gate, m, l->ffn_gate_shexp, g->norm, true); }
+        if (ok) { ds4_gpu_section_overlap_next(); ok = ds41_matmul(g->shared_up, m, l->ffn_up_shexp, g->norm, true); }
+        if (ok) {
+            const bool one = !ds41_router_one_off() &&
+                ds4_gpu_dsv41_router_one(g->selected, g->route_weights, g->route_probs, g->route_logits,
+                    m->map, m->size, bias->abs_offset, DS4_N_EXPERT, DS4_N_EXPERT_USED,
+                    DS4_EXPERT_WEIGHT_SCALE);
+            ok = one || ds4_gpu_router_select_tensor(g->selected, g->route_weights, g->route_probs,
+                m->map, m->size, bias->abs_offset, 0, 0, token,
+                DS4_N_EXPERT, DS4_N_EXPERT_USED, DS4_EXPERT_WEIGHT_SCALE, 0, 0, true, false,
+                g->route_logits);
+        }
+        if (ok) { ds4_gpu_section_overlap_next(); ok = ds41_shared_swiglu_round(g); }
+        if (ok) ok = ds4_gpu_routed_moe_one_tensor(routed, g->gate, g->up, g->mid, g->experts,
+            m->map, m->size, l->ffn_gate_exps->abs_offset, l->ffn_up_exps->abs_offset,
+            l->ffn_down_exps->abs_offset, l->ffn_gate_exps->type, l->ffn_down_exps->type,
+            gate_row * DS4_N_FF_EXP, gate_row, down_row * DS4_N_EMBD, down_row,
+            DS4_N_EMBD, DS4_N_FF_EXP, DS4_N_EMBD, g->selected, g->route_weights,
+            DS4_N_EXPERT, DS4_N_EXPERT_USED, DS4_SWIGLU_CLAMP_EXP, g->norm, NULL, il,
+            !g->streaming);
+        ds4_gpu_section_end();
+        return ok;
+    }
     /* A rank must never switch expert ownership on its own after binding. */
     const bool balanced = g->tp_world == 2 && g->tp_balanced_route;
     if (balanced && !ds41_tp_balanced_views(g)) return false;
