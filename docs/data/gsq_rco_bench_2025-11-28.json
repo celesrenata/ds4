@@ -1,0 +1,11 @@
+{"hardware":"Apple M5 Max, 40-core GPU, 128 GiB (hw.memsize 137438953472)","engine_commit":"ac4835f",
+ "coder_revision":"54229d38d588a66d1c6cff08af7b281b9326c656","note":"fresh process per run; greedy; --nothink",
+ "runs":[
+  {"model":"coder","cmd":"ds4 -m ds4-coder-manifest.gguf --nothink --prompt-file prompt2.txt --temp 0 -n 256 -c 8192","prompt_tokens":2939,"prefill_tps":[323.22,333.75],"decode_tps":[31.71,32.57],"planned_gib":71.38},
+  {"model":"coder","cmd":"ds4 ... -p 'Write a Python function that reverses a string.' -n 256 -c 8192","prompt_tokens":19,"prefill_tps":[48.35,47.61],"decode_tps":[32.79,32.71]},
+  {"model":"coder (before batched attention output, 4e8e70b..0e5e6e8)","prompt_tokens":2939,"prefill_tps":[136.17,137.37],"decode_tps":[24.06,24.81]},
+  {"model":"production Q2 DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix, binary ed0accc","cmd":"ds4 --ssd-streaming --ssd-streaming-cache-experts 70GB ... prompt2 -n 256 -c 8192","prompt_tokens":2939,"prefill_tps":[168.16,157.99],"decode_tps":[16.43,16.10],"planned_gib":82.69,"caveat":"cold expert cache in each fresh process; the long-running server warms its cache"}
+ ],
+ "parity":{"teacher_forced_tokens":2967,"ds4_avg_nll":0.996383,"llama_cpp_avg_nll":0.993213,"llama_cpp_commit":"786da85",
+  "first_token_kl_19tok":0.00116,"first_token_kl_long":{"prompt2_2939":{"row":0.02023,"batch":0.02799},"prompt3_1649":{"row":0.02017,"batch":0.03355},"prompt4_1592":{"row":0.0195,"batch":0.01051}},
+  "llama_self_kl_ub512_vs_ub1_prompt2":0.00231}}

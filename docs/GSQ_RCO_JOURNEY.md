@@ -65,3 +65,23 @@ Candidate lossless mapping (to prove in T5 by hash tests): primes[48] = `ple.hea
 | engram_kv, shexp, output | dense quant incl. Q5_K (to verify on Metal paths) | Q5_K |
 | routed experts | IQ1_S, IQ2_XXS gate/up, Q2_K down | IQ1_M, IQ2_XS, IQ2_XXS (incl. down) |
 Converting BF16 or F32 to F16 is lossy and is not allowed by the spec. Exact options: native BF16/F32 kernels, or exact BF16->F32 expansion where an F32 path exists.
+
+## 2025-11-28 Kernels, first inference, parity, first optimization
+- Production is supervised by launchd agent `com.celes.deepseek-v41-1017-server` (KeepAlive). A plain SIGTERM is undone within seconds; use `launchctl bootout` / `bootstrap`. My first "stop" was undone this way; the expert unit test ran beside a reloading server (it only needs about 2 GB).
+- Metal IQ1_M and IQ2_XS routed experts: decode (`kernel_mul_mv_id_*`) and prefill (`kernel_mul_mm_id_*`). Test `tests/test_metal_coder_experts` uses 6 real experts per case (ids 0..191 boundaries) from layers covering every gate/down type, against float64 with llama.cpp gguf-py dequantizers. Decode error about 1e-6 of output RMS. The prefill MMA path (>= 32 tokens) stages in half and measures 2.5e-3 to 4e-3 for every type, including the pre-existing IQ2_XXS. Mutations (IQ1_M delta bit, IQ1_M dl2 shift, IQ2_XS scale nibble, decode and prefill) all fail the test.
+- Exact BF16 widening in the manifest: BF16 -> F32 for router, compressor, indexer attn_k/proj (59 tensors); BF16 -> F16 for indexer.attn_q_b (8 tensors, verified exact). hc_fn stays F32. Values verified equal to source. Manifest grew to 327 MB. The fork's own F16 copies of these tensors are rounded versions; the Coder keeps original precision.
+- Q5_K token embedding needed a `kernel_get_rows_q5_K_f32` (none existed). Q5_K grouped attention output had only Q8_0 kernels; added a dense-quant path.
+- First native generation (19-token prompt): coherent, same 64 greedy tokens as llama.cpp 786da85. First-token KL(ref||ds4) 0.00116, same top-10 set.
+- Teacher-forced NLL over 2967 tokens (C source + docs): ds4 0.99638, llama.cpp 0.99321 (0.3% apart).
+- Long-prompt first-position KL vs llama.cpp is 0.010 to 0.034 (prompts of 1592 to 2939 tokens), about 10x llama.cpp's own prefill-vs-token-by-token KL (0.0023). ds4 `--quality` gives the same, so it is not the half-precision prefill. Cause not identified. Candidates: ds4's deliberate BF16 activation rounding (it emulates the DeepSeek reference), Engram value rounding (ds4 uses exact F32 IQ4_NL dequant), indexer selection. Open.
+- Prefill profile at 2.9K: attention output 10.6 s, routed/shared FFN 4.3 s, attention core 1.9 s. Batched group-permute path for Q5_K attention output: 137 -> 323..334 tok/s. KL of batched vs per-row is in the same band as ds4 vs reference; kept, with `DS4_METAL_DISABLE_V41_DENSE_LOW_BATCH=1` as fallback.
+- Observation: an early 3K run decoded at 24 tok/s; later runs give 31.7..32.8. Not explained.
+- Model-quality note (not engine): asked to review ds4_engram.c, the Coder confidently reported a non-existent off-by-one in the history shift. Quality evaluation (R10) is still to do.
+
+## Open (as of ac4835f)
+- Not yet run: `make test`, Metal regression targets, existing Q1/Q2 load-and-generate with this branch's binary, SSD-streaming regression.
+- Server/API: model id, tool calls, streaming; cache-identity separation (kvstore) not done.
+- DSpark with the Coder: not tested.
+- Context ladder beyond 8K, memory accounting beyond the engine's own plan line: not done.
+- Prefill still 323 tok/s; the routed MoE prefill for IQ1_M/IQ2_XS uses the generic mm_id kernels, not the Metal 4 tensor (MPP) kernels the Q2 path uses.
+- Long-prompt KL gap above.
