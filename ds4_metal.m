@@ -22390,8 +22390,10 @@ int ds4_gpu_matmul_qk_grouped_tensor(ds4_gpu_tensor *out, const void *model_map,
         id<MTLComputePipelineState> pipeline = nil;
         if (q5 && (q5_nr0 == 2 || q5_nr0 == 4 || q5_nr0 == 8)) {
             char q5name[48];
-            snprintf(q5name, sizeof(q5name), "kernel_ds4_q5_K_mv_f32_r%d", q5_nr0);
+            snprintf(q5name, sizeof(q5name), "kernel_ds4_q5_K_mv_f32_r%d%s", q5_nr0,
+                     g_q5_round_bf16_request ? "_bf16" : "");
             pipeline = ds4_gpu_get_pipeline(q5name);
+            if (pipeline && g_q5_round_bf16_request) g_q5_round_bf16_done = 1;
         }
         const bool q5_vec = pipeline != nil;
         if (!pipeline) pipeline = q5 ?
@@ -34013,8 +34015,13 @@ int ds4_gpu_swiglu_tensor(
         if (nth == 0u) nth = 1u;
         const NSUInteger groups = ((NSUInteger)n + nth - 1u) / nth;
 
+        id<MTLComputePipelineState> swiglu_ps = g_swiglu_flat_pipeline;
+        if (g_q5_round_bf16_request) {
+            id<MTLComputePipelineState> r = ds4_gpu_get_pipeline("kernel_swiglu_flat_bf16_f32");
+            if (r) { swiglu_ps = r; g_q5_round_bf16_done = 1; }
+        }
         id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
-        [enc setComputePipelineState:g_swiglu_flat_pipeline];
+        [enc setComputePipelineState:swiglu_ps];
         [enc setBytes:&args length:sizeof(args) atIndex:0];
         [enc setBuffer:gatebuf offset:ds4_gpu_tensor_offset(gate) atIndex:1];
         [enc setBuffer:upbuf offset:ds4_gpu_tensor_offset(up) atIndex:2];
@@ -56364,4 +56371,18 @@ int ds4_gpu_dsv41_shared_swiglu_q5_K(ds4_gpu_tensor *mid, const void *model_map,
         ds4_gpu_end_compute_encoder(cb, enc);
         return ds4_gpu_finish_command_buffer(cb, owned, "V4.1 Q5_K shared SwiGLU") ? 1 : 0;
     }
+}
+
+/* Request bf16 output rounding from the next eligible producer (vectorized
+ * Q5_K matvec, grouped Q5_K matvec, SwiGLU); ds4_gpu_round_bf16_end reports
+ * whether it was done in the kernel. */
+void ds4_gpu_round_bf16_begin(void) {
+    g_q5_round_bf16_request = getenv("DS4_METAL_DISABLE_Q5_BF16_FUSE") == NULL;
+    g_q5_round_bf16_done = 0;
+}
+int ds4_gpu_round_bf16_end(void) {
+    const int done = g_q5_round_bf16_done;
+    g_q5_round_bf16_request = 0;
+    g_q5_round_bf16_done = 0;
+    return done;
 }

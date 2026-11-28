@@ -42580,6 +42580,7 @@ typedef struct {
     bool tp_balanced_route;
     bool tp_gate_fused, shared_done, hc_attn_deferred, hc_ffn_deferred, scalar_decode, kv_stored;
     bool low_unrounded;   /* TP: low's BF16 rounding is left to its kslice consumer */
+    bool shared_mid_rounded;   /* shared SwiGLU already rounded shared_mid to bf16 */
     /* Metal: one decode step's RoPE coefficient table, valid for position rope_tab_pos - 1 while that step runs
      * (0: none). */
     ds4_gpu_tensor *rope_tab;
@@ -43071,6 +43072,11 @@ static bool ds41_matmul_batch(ds4_gpu_tensor *out, const ds4_model *m,
     } else if (count == 1 && round && weight->type == DS4_TENSOR_Q8_0) {
         return ds4_gpu_matmul_q8_0_bf16_tensor(out, m->map, m->size, weight->abs_offset,
                                                width, outputs, in, 1) != 0;
+    } else if (count == 1 && round && weight->type == DS4_TENSOR_Q5_K) {
+        int rounded = 0;
+        return ds4_gpu_matmul_quant_bf16_tensor(out, m->map, m->size, weight->abs_offset, weight->type,
+                                                width, outputs, in, 1, &rounded) != 0 &&
+               (rounded || ds4_gpu_dsv41_quantize(out, outputs, 1, DS4_V41_BF16));
     } else {
         ok = metal_graph_matmul_plain_tensor(out, m, weight, width, outputs, in, count);
     }
@@ -43450,16 +43456,19 @@ static bool ds41_attention_low(ds41_gpu_graph *g, const ds4_model *m,
             !ds4_gpu_dsv41_rope_bf16(g->heads, DS4_N_HEAD_DIM, groups * 8u, 1, g->pos, compressed, true))
             return false;
         uint64_t a_row = 0;
-        const bool grouped = (l->attn_output_a->type == DS4_TENSOR_Q5_K ||
-                              l->attn_output_a->type == DS4_TENSOR_Q6_K) &&
+        const bool try_grouped = (l->attn_output_a->type == DS4_TENSOR_Q5_K ||
+                                  l->attn_output_a->type == DS4_TENSOR_Q6_K) &&
             !getenv("DS4_METAL_DISABLE_V41_GROUPED_QK") &&
-            tensor_nbytes(l->attn_output_a->type, 4096, &a_row) &&
+            tensor_nbytes(l->attn_output_a->type, 4096, &a_row);
+        if (try_grouped) ds4_gpu_round_bf16_begin();
+        const bool grouped = try_grouped &&
             ds4_gpu_matmul_qk_grouped_tensor(g->low, m->map, m->size,
                 l->attn_output_a->abs_offset + (uint64_t)group0 * DS4_N_LORA_O * a_row,
                 l->attn_output_a->type, 4096, DS4_N_LORA_O, groups, g->heads);
+        const bool low_rounded = try_grouped && ds4_gpu_round_bf16_end() && grouped;
         return (grouped || metal_graph_attention_output_dense_quant_low(g->low, NULL, m, l->attn_output_a,
                    4096, DS4_N_LORA_O, group0, groups, g->heads)) &&
-               ds41_bf16(g->low, groups * DS4_N_LORA_O);
+               (low_rounded || ds41_bf16(g->low, groups * DS4_N_LORA_O));
     }
 #ifdef __APPLE__
     if (transformed) {
@@ -43509,7 +43518,9 @@ static bool ds41_attention_b(ds41_gpu_graph *g, const ds4_model *m,
         (l->attn_output_b->type == DS4_TENSOR_Q8_0 ?
             ds4_gpu_matmul_q8_0_bf16io_tensor(g->block, m->map, m->size, l->attn_output_b->abs_offset,
                 l->attn_output_b->dim[0], l->attn_output_b->dim[1], g->low, 1) != 0 :
-            ds41_bf16(g->low, groups * DS4_N_LORA_O) && ds41_matmul(g->block, m, l->attn_output_b, g->low, true));
+            /* a non-Q8 attn_output_a already left low rounded to bf16 (idempotent) */
+            (l->attn_output_a->type != DS4_TENSOR_Q8_0 || ds41_bf16(g->low, groups * DS4_N_LORA_O)) &&
+            ds41_matmul(g->block, m, l->attn_output_b, g->low, true));
 }
 
 static bool ds41_attention_output(ds41_gpu_graph *g, const ds4_model *m,
@@ -43914,12 +43925,24 @@ static bool ds41_attention(ds41_gpu_graph *g, const ds4_model *m,
             ds41_sum_partial(g, g->block, il, DS4_TP_GATE_ATTN) && ds41_bf16(g->block, DS4_N_EMBD));
 }
 
+/* SwiGLU of the shared expert; the kernel may round mid to bf16 itself
+ * (the down projection's input boundary), recorded in shared_mid_rounded. */
+static bool ds41_shared_swiglu_round(ds41_gpu_graph *g) {
+    ds4_gpu_round_bf16_begin();
+    const bool ok = ds4_gpu_swiglu_tensor(g->shared_mid, g->shared_gate, g->shared_up,
+                                          DS4_N_FF_EXP, DS4_SWIGLU_CLAMP_EXP, 1.0f) != 0;
+    g->shared_mid_rounded = ds4_gpu_round_bf16_end() && ok;
+    return ok;
+}
 static bool ds41_shared_down(ds41_gpu_graph *g, const ds4_model *m,
                              const ds4_layer_weights *l) {
+    const bool mid_rounded = g->shared_mid_rounded;
+    g->shared_mid_rounded = false;
     return l->ffn_down_shexp->type == DS4_TENSOR_Q8_0 ?
         ds4_gpu_matmul_q8_0_bf16io_tensor(g->shared, m->map, m->size, l->ffn_down_shexp->abs_offset,
             l->ffn_down_shexp->dim[0], l->ffn_down_shexp->dim[1], g->shared_mid, 1) != 0 :
-        ds41_bf16(g->shared_mid, DS4_N_FF_EXP) && ds41_matmul(g->shared, m, l->ffn_down_shexp, g->shared_mid, true);
+        (mid_rounded || ds41_bf16(g->shared_mid, DS4_N_FF_EXP)) &&
+        ds41_matmul(g->shared, m, l->ffn_down_shexp, g->shared_mid, true);
 }
 
 /* The shared expert rides the routed experts' concurrent encoder: its
@@ -44144,6 +44167,7 @@ static bool ds41_moe_partial(ds41_gpu_graph *g, const ds4_model *m,
         g->hc_ffn_deferred = false;
     }
 #endif
+    g->shared_mid_rounded = false;
     const bool shared_fused = shared_here && !shared_queued &&
         ((l->ffn_gate_shexp->type == DS4_TENSOR_Q8_0 && l->ffn_up_shexp->type == DS4_TENSOR_Q8_0 &&
           ds4_gpu_dsv41_shared_swiglu(g->shared_mid, g->shared_gate, g->shared_up, m->map, m->size,
@@ -44157,8 +44181,7 @@ static bool ds41_moe_partial(ds41_gpu_graph *g, const ds4_model *m,
           (shared_split ||
            !ds41_matmul(g->shared_gate, m, l->ffn_gate_shexp, g->norm, true) ||
            !ds41_matmul(g->shared_up, m, l->ffn_up_shexp, g->norm, true) ||
-           !ds4_gpu_swiglu_tensor(g->shared_mid, g->shared_gate, g->shared_up,
-                                 DS4_N_FF_EXP, DS4_SWIGLU_CLAMP_EXP, 1.0f))) ||
+           !ds41_shared_swiglu_round(g))) ||
          (shared_down && !(shared_split ? ds41_shared_down_half(g, m, l) : ds41_shared_down(g, m, l))))) return false;
     bool routed_ok;
     const ds4_gpu_tensor *selected = g->selected, *weights = g->route_weights;
