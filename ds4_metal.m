@@ -22370,11 +22370,43 @@ static int ds4_gpu_matmul_quant_impl_tensor(
         }
 
         /* Experiment: DS4_Q5_MT_NAX=8|16|32 sends 2..8-row Q5_K to the TensorOps tile kernel. */
+        /* Experiment: DS4_Q5_COOP=1 sends 2..8-row Q5_K to the register-dequant
+         * cooperative-tensor kernel (16 rows per simdgroup, 4 per threadgroup). */
+        static int q5_coop = -1;
+        /* default (-1): 4..8 rows, row tiles for >= 16384 outputs, split-K otherwise; off
+         * under --quality (half-precision weights). DS4_Q5_COOP=0 off, 1 / 4 force a variant. */
+        if (q5_coop < 0) { const char *e = getenv("DS4_Q5_COOP"); q5_coop = e ? atoi(e) : -1; }
+        const int q5_coop_mode = q5_coop >= 0 ? q5_coop :
+            (!g_quality_mode && n_tok >= 4u ? (out_dim >= 16384u ? 1 : 4) : 0);
+        if (q5_coop_mode && weight_type == DS4_METAL_TENSOR_Q5_K && n_tok >= 2u && n_tok <= 8u &&
+            ds4_gpu_mpp_available() && (in_dim % 256u) == 0 && (out_dim % 16u) == 0) {
+            const bool ks4 = q5_coop_mode == 4 && (in_dim % 256u) == 0;
+            char cname[64];
+            snprintf(cname, sizeof(cname), "kernel_ds4_q5_K_coop_mt%s%s", ks4 ? "_ks4" : "",
+                     g_q5_round_bf16_request ? "_bf16" : "");
+            id<MTLComputePipelineState> pipeline = ds4_gpu_get_pipeline(cname);
+            if (pipeline) {
+                if (g_q5_round_bf16_request) g_q5_round_bf16_done = 1;
+                ds4_gpu_mul_mm_args args = ds4_gpu_make_mm_args(in_dim, out_dim, n_tok, row_bytes);
+                id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+                [enc setComputePipelineState:pipeline];
+                [enc setBytes:&args length:sizeof(args) atIndex:0];
+                [enc setBuffer:wbuf offset:(NSUInteger)inner_offset atIndex:1];
+                [enc setBuffer:xbuf offset:ds4_gpu_tensor_offset(x) atIndex:2];
+                [enc setBuffer:outbuf offset:ds4_gpu_tensor_offset(out) atIndex:3];
+                if (ks4) [enc setThreadgroupMemoryLength:4u * 16u * 8u * sizeof(float) atIndex:0];
+                [enc dispatchThreadgroups:MTLSizeMake(ks4 ? ((NSUInteger)out_dim + 15u) / 16u : ((NSUInteger)out_dim + 63u) / 64u, 1, 1)
+                     threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
+                ds4_gpu_end_compute_encoder(cb, enc);
+                if (!ds4_gpu_finish_command_buffer(cb, owned, "Q5_K coop small-batch")) return 0;
+                return 1;
+            }
+        }
         /* Default: wide outputs (q_b, vocabulary head) from 4 rows, where the
          * 64-row tiles fill the GPU; half-precision weights, so off under --quality.
          * DS4_Q5_MT_NAX=0 disables, =8|16|32 forces every 2..8-row shape. */
         static int q5_nax_nr1 = -1;
-        if (q5_nax_nr1 < 0) { const char *e = getenv("DS4_Q5_MT_NAX"); q5_nax_nr1 = e ? atoi(e) : -2; }
+        if (q5_nax_nr1 < 0) { const char *e = getenv("DS4_Q5_MT_NAX"); q5_nax_nr1 = e ? atoi(e) : 0; }   /* superseded by the coop kernel; -2 = old auto */
         const bool q5_nax_auto = q5_nax_nr1 == -2 && !g_quality_mode && out_dim >= 16384u && n_tok >= 4u;
         if (weight_type == DS4_METAL_TENSOR_Q5_K && n_tok >= 2u && n_tok <= 8u && (q5_nax_nr1 > 0 || q5_nax_auto) &&
             ds4_gpu_mpp_available() && (in_dim % 64u) == 0 && (out_dim % 64u) == 0) {
