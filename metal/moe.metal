@@ -10549,6 +10549,224 @@ template [[host_name("kernel_ds4_grp_pair_swiglu_iq2_xxs")]] kernel decltype(ker
 template [[host_name("kernel_ds4_grp_down_iq1_m")]] kernel decltype(kernel_ds4_grp_down<ds4_grp_iq1_m>) kernel_ds4_grp_down<ds4_grp_iq1_m>;
 template [[host_name("kernel_ds4_grp_down_iq2_xs")]] kernel decltype(kernel_ds4_grp_down<ds4_grp_iq2_xs>) kernel_ds4_grp_down<ds4_grp_iq2_xs>;
 template [[host_name("kernel_ds4_grp_down_iq2_xxs")]] kernel decltype(kernel_ds4_grp_down<ds4_grp_iq2_xxs>) kernel_ds4_grp_down<ds4_grp_iq2_xxs>;
+
+/* GSQ-RCO Coder single-token routed MoE in two dispatches (vs five):
+ * K1 gate+up+SwiGLU*route_weight for all selected experts; K2 down for all
+ * selected experts summed into the output row. Same per-32 block helpers as
+ * the grouped kernels (ds4_grp_*::load/dot). */
+struct ds4_one_args {
+    uint32_t in_dim, mid_dim, out_dim, n_used;
+    uint64_t gate_row_bytes, gate_expert_bytes, down_row_bytes, down_expert_bytes;
+    float clamp;
+    uint32_t has_add;
+};
+
+template <typename Q, short NR0>
+kernel void kernel_ds4_one_pair_swiglu(
+        constant ds4_one_args &args,
+        device const char *gate_w,
+        device const char *up_w,
+        device const float *x,
+        device const int32_t *selected,
+        device const float *route_w,
+        device float *mid,
+        uint3 tgpig [[threadgroup_position_in_grid]],
+        ushort tiisg [[thread_index_in_simdgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    const uint slot = tgpig.z;
+    const int e = selected[slot];
+    const uint row0 = (tgpig.x * 2u + sgitg) * NR0;
+    if (e < 0 || row0 >= args.mid_dim) return;
+    device const char *gb = gate_w + (uint64_t)e * args.gate_expert_bytes + (uint64_t)row0 * args.gate_row_bytes;
+    device const char *ub = up_w + (uint64_t)e * args.gate_expert_bytes + (uint64_t)row0 * args.gate_row_bytes;
+    float sg[NR0] = {0.f}, su[NR0] = {0.f};
+    const int nb32 = args.in_dim / 32;
+    for (int ib32 = tiisg; ib32 < nb32; ib32 += 32) {
+        float yl[32];
+        float4 sumy;
+        ds4_grp_load_y(x + 32 * ib32, yl, sumy);
+        const int ibl = ib32 / 8, ib = ib32 % 8;
+        for (short r = 0; r < NR0; ++r) {
+            if (row0 + r >= args.mid_dim) break;
+            sg[r] += Q::dot(Q::load(gb + (uint64_t)r * args.gate_row_bytes, ibl, ib), yl, sumy);
+            su[r] += Q::dot(Q::load(ub + (uint64_t)r * args.gate_row_bytes, ibl, ib), yl, sumy);
+        }
+    }
+    for (short r = 0; r < NR0; ++r) {
+        if (row0 + r >= args.mid_dim) break;
+        const float g = simd_sum(sg[r]), u = simd_sum(su[r]);
+        if (tiisg == 0)
+            mid[(uint64_t)slot * args.mid_dim + row0 + r] = ds4_glm_swiglu(g, u, args.clamp) * route_w[slot];
+    }
+}
+
+template <typename Q, short NR0>
+kernel void kernel_ds4_one_down_sum(
+        constant ds4_one_args &args,
+        device const char *down_w,
+        device const float *mid,
+        device const int32_t *selected,
+        device const float *add_in,
+        device float *out,
+        uint3 tgpig [[threadgroup_position_in_grid]],
+        ushort tiisg [[thread_index_in_simdgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    const uint row0 = (tgpig.x * 2u + sgitg) * NR0;
+    if (row0 >= args.out_dim) return;
+    float acc[NR0] = {0.f};
+    const int nb32 = args.mid_dim / 32;
+    for (uint slot = 0; slot < args.n_used; ++slot) {
+        const int e = selected[slot];
+        if (e < 0) continue;
+        device const char *db = down_w + (uint64_t)e * args.down_expert_bytes + (uint64_t)row0 * args.down_row_bytes;
+        float part[NR0] = {0.f};
+        for (int ib32 = tiisg; ib32 < nb32; ib32 += 32) {
+            float yl[32];
+            float4 sumy;
+            ds4_grp_load_y(mid + (uint64_t)slot * args.mid_dim + 32 * ib32, yl, sumy);
+            const int ibl = ib32 / 8, ib = ib32 % 8;
+            for (short r = 0; r < NR0; ++r) {
+                if (row0 + r >= args.out_dim) break;
+                part[r] += Q::dot(Q::load(db + (uint64_t)r * args.down_row_bytes, ibl, ib), yl, sumy);
+            }
+        }
+        for (short r = 0; r < NR0; ++r) acc[r] += simd_sum(part[r]);
+    }
+    if (tiisg == 0) {
+        for (short r = 0; r < NR0; ++r) {
+            if (row0 + r >= args.out_dim) break;
+            out[row0 + r] = acc[r] + (args.has_add ? add_in[row0 + r] : 0.f);
+        }
+    }
+}
+
+#define DS4_ONE_INST(T, NR) \
+template [[host_name("kernel_ds4_one_pair_swiglu_" #T "_r" #NR)]] kernel decltype(kernel_ds4_one_pair_swiglu<ds4_grp_##T, NR>) kernel_ds4_one_pair_swiglu<ds4_grp_##T, NR>; \
+template [[host_name("kernel_ds4_one_down_sum_" #T "_r" #NR)]] kernel decltype(kernel_ds4_one_down_sum<ds4_grp_##T, NR>) kernel_ds4_one_down_sum<ds4_grp_##T, NR>;
+DS4_ONE_INST(iq1_m, 2)
+DS4_ONE_INST(iq1_m, 4)
+DS4_ONE_INST(iq2_xs, 2)
+DS4_ONE_INST(iq2_xs, 4)
+DS4_ONE_INST(iq2_xxs, 2)
+DS4_ONE_INST(iq2_xxs, 4)
+#undef DS4_ONE_INST
+
+
+/* K2 variant: one simdgroup per selected expert (NSG = n_used <= 8), NR0 rows
+ * per threadgroup; partial sums combined in threadgroup memory in slot order. */
+template <typename Q, short NR0>
+kernel void kernel_ds4_one_down_sum_par(
+        constant ds4_one_args &args,
+        device const char *down_w,
+        device const float *mid,
+        device const int32_t *selected,
+        device const float *add_in,
+        device float *out,
+        threadgroup float *part [[threadgroup(0)]],
+        uint3 tgpig [[threadgroup_position_in_grid]],
+        ushort tiisg [[thread_index_in_simdgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    const uint row0 = tgpig.x * NR0;
+    const uint slot = sgitg;
+    float acc[NR0] = {0.f};
+    if (slot < args.n_used) {
+        const int e = selected[slot];
+        if (e >= 0) {
+            device const char *db = down_w + (uint64_t)e * args.down_expert_bytes + (uint64_t)row0 * args.down_row_bytes;
+            const int nb32 = args.mid_dim / 32;
+            for (int ib32 = tiisg; ib32 < nb32; ib32 += 32) {
+                float yl[32];
+                float4 sumy;
+                ds4_grp_load_y(mid + (uint64_t)slot * args.mid_dim + 32 * ib32, yl, sumy);
+                const int ibl = ib32 / 8, ib = ib32 % 8;
+                for (short r = 0; r < NR0; ++r) {
+                    if (row0 + r >= args.out_dim) break;
+                    acc[r] += Q::dot(Q::load(db + (uint64_t)r * args.down_row_bytes, ibl, ib), yl, sumy);
+                }
+            }
+        }
+    }
+    for (short r = 0; r < NR0; ++r) {
+        const float v = simd_sum(acc[r]);
+        if (tiisg == 0) part[sgitg * NR0 + r] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sgitg == 0 && tiisg < NR0 && row0 + tiisg < args.out_dim) {
+        float s = 0.f;
+        for (uint k = 0; k < args.n_used; ++k) s += part[k * NR0 + tiisg];
+        out[row0 + tiisg] = s + (args.has_add ? add_in[row0 + tiisg] : 0.f);
+    }
+}
+#define DS4_ONE_PAR_INST(T, NR) \
+template [[host_name("kernel_ds4_one_down_sum_par_" #T "_r" #NR)]] kernel decltype(kernel_ds4_one_down_sum_par<ds4_grp_##T, NR>) kernel_ds4_one_down_sum_par<ds4_grp_##T, NR>;
+DS4_ONE_PAR_INST(iq1_m, 2)
+DS4_ONE_PAR_INST(iq1_m, 4)
+DS4_ONE_PAR_INST(iq2_xs, 2)
+DS4_ONE_PAR_INST(iq2_xs, 4)
+DS4_ONE_PAR_INST(iq2_xxs, 2)
+DS4_ONE_PAR_INST(iq2_xxs, 4)
+#undef DS4_ONE_PAR_INST
+
+
+/* Experiment: IQ1_M K1 with the 8 KB nibble grid copied to threadgroup
+ * memory (divergent constant-address gathers may serialize). */
+kernel void kernel_ds4_one_pair_swiglu_iq1_m_tggrid(
+        constant ds4_one_args &args,
+        device const char *gate_w,
+        device const char *up_w,
+        device const float *x,
+        device const int32_t *selected,
+        device const float *route_w,
+        device float *mid,
+        threadgroup uint *gs [[threadgroup(0)]],
+        uint3 tgpig [[threadgroup_position_in_grid]],
+        ushort tiisg [[thread_index_in_simdgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    constexpr short NR0 = 2, NSG = 4;
+    for (uint i = sgitg * 32 + tiisg; i < 2048; i += NSG * 32) gs[i] = ds4_metal_iq1s_grid_gpu[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint slot = tgpig.z;
+    const int e = selected[slot];
+    const uint row0 = (tgpig.x * NSG + sgitg) * NR0;
+    if (e < 0 || row0 >= args.mid_dim) return;
+    device const char *gb = gate_w + (uint64_t)e * args.gate_expert_bytes + (uint64_t)row0 * args.gate_row_bytes;
+    device const char *ub = up_w + (uint64_t)e * args.gate_expert_bytes + (uint64_t)row0 * args.gate_row_bytes;
+    float sg[NR0] = {0.f}, su[NR0] = {0.f};
+    const int nb32 = args.in_dim / 32;
+    for (int ib32 = tiisg; ib32 < nb32; ib32 += 32) {
+        float yl[32];
+        float4 sumy;
+        ds4_grp_load_y(x + 32 * ib32, yl, sumy);
+        const int ibl = ib32 / 8, ib = ib32 % 8;
+        for (short r = 0; r < NR0; ++r) {
+            for (short w = 0; w < 2; ++w) {
+                const ds4_grp_iq1_m::raw q = ds4_grp_iq1_m::load((w ? ub : gb) + (uint64_t)r * args.gate_row_bytes, ibl, ib);
+                const uint h0 = q.qh & 0xff, h1 = q.qh >> 8;
+                const uint g1 = gs[((q.qs >> 0) & 0xff) | ((h0 << 8) & 0x700)];
+                const uint g2 = gs[((q.qs >> 8) & 0xff) | ((h0 << 4) & 0x700)];
+                const uint g3 = gs[((q.qs >> 16) & 0xff) | ((h1 << 8) & 0x700)];
+                const uint g4 = gs[((q.qs >> 24) & 0xff) | ((h1 << 4) & 0x700)];
+                float2 s = {0.f};
+                for (short j = 0; j < 4; ++j) {
+                    const uint b1 = (g1 >> (8 * j)) & 0xff, b2 = (g2 >> (8 * j)) & 0xff;
+                    const uint b3 = (g3 >> (8 * j)) & 0xff, b4 = (g4 >> (8 * j)) & 0xff;
+                    s[0] += yl[j + 0] * (b1 & 0xf) + yl[j + 4] * (b1 >> 4) + yl[j + 8] * (b2 & 0xf) + yl[j + 12] * (b2 >> 4);
+                    s[1] += yl[j + 16] * (b3 & 0xf) + yl[j + 20] * (b3 >> 4) + yl[j + 24] * (b4 & 0xf) + yl[j + 28] * (b4 >> 4);
+                }
+                const float d1 = sumy[0] * (h0 & 0x08 ? -1.125f : -0.875f) + sumy[1] * (h0 & 0x80 ? -1.125f : -0.875f);
+                const float d2 = sumy[2] * (h1 & 0x08 ? -1.125f : -0.875f) + sumy[3] * (h1 & 0x80 ? -1.125f : -0.875f);
+                const float v = (s[0] + d1) * q.dl1 + (s[1] + d2) * q.dl2;
+                if (w) su[r] += v; else sg[r] += v;
+            }
+        }
+    }
+    for (short r = 0; r < NR0; ++r) {
+        if (row0 + r >= args.mid_dim) break;
+        const float g = simd_sum(sg[r]), u = simd_sum(su[r]);
+        if (tiisg == 0)
+            mid[(uint64_t)slot * args.mid_dim + row0 + r] = ds4_glm_swiglu(g, u, args.clamp) * route_w[slot];
+    }
+}
 #undef iq1s_grid
 #undef iq2xs_grid
 #undef QK_K
