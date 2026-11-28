@@ -189,3 +189,18 @@ Where the rest goes (about 26 ms at 2.9K context vs the 14 ms floor): Q5_K now r
   - Results at about 25 ms per token: Q5_K dense 8.1 (dup) to 10.7 (skip) ms; routed experts 4.5 (dup: K1 3.3, K2 1.2) to 6.1 (skip); flash attention about 0.7; HC block input, router, Q8_0 q_a/kv and every other small kernel within noise individually. All small kernels together (about 800 dispatches): about 1-2.5 ms.
 - Rejected: a chunk-parallel F32 HC block input (160 column chunks instead of 12 row-pair threadgroups). It was slower end to end (37.85 vs 38.32) and not bit-identical. The HC block input never was the 4 ms the skip ablation suggested.
 - Conclusion: merging small kernels can recover at most about 1-2 ms, and the two merges tried gained nothing. The token time sits in the Q5_K dense matvecs (4.9 GB at about 470 GB/s against the 555 GB/s roofline) and the routed experts (2.06 GB at about 300 GB/s, partly ALU-bound).
+## 2025-11-28 Routing replay and an accurate decode time budget
+- `DS4_V41_ROUTE_REPLAY=FILE` replays a `DS4_V41_ROUTE_LOG` capture. After the router, each decode layer's selected ids are overwritten on the GPU. Replaying a run's own routes reproduces its output byte for byte, and altered routes change it, so the override is effective. With routing fixed, `DS4_METAL_SKIP_KERNELS` ablations measure the same expert traffic as the baseline.
+- `ds4_gpu_tensor_copy` now uses an in-encoder compute copy (`kernel_ds4_copy_u32`) for aligned spans: 45 -> 0 blits per token, output identical, about 0.2-0.3 ms. `DS4_METAL_BLIT_TENSOR_COPY=1` restores the blit.
+- Budget, 2.9K prompt, 128 tokens, routes replayed, each class skipped against an interleaved baseline. The machine was running about 15% slow that session (about 28.5 ms per token, WindowServer busy after a GUI restart), so read the shares, not the absolutes:
+  - Q5_K dense: 13.5 ms (47%, about 363 GB/s effective)
+  - Expert K1 (gate+up): 5.6 ms (20%, about 245 GB/s)
+  - Expert K2 (down): 3.7 ms (13%, about 186 GB/s)
+  - All small kernels: 2.1 ms
+  - Flash attention: 1.8 ms
+  - HC block input: 1.6 ms
+  - Q8_0 q_a/kv: 1.2 ms
+  - Router: 0.6 ms
+  - Everything skipped: 1.56 ms (CPU, sampling, gaps)
+  - Skipping hc_expand4 aborts the run (not measured).
+- The weakest stage per byte is K2, the expert down projection, followed by K1. Q5_K holds the largest absolute share.
