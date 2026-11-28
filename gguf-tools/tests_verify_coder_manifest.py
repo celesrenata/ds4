@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check that every manifest tensor resolves to its original Coder bytes. Usage: CODER_DIR MANIFEST INVENTORY_JSON"""
 import sys, json, os, struct
+import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deepseek41_inspect_coder as I, deepseek41_coder_manifest as M
 D, mp, inv = sys.argv[1:4]
@@ -14,11 +15,23 @@ def loc(a):
         if vo[i] <= a < vo[i] + ln[i]: return files[i], a - vo[i] + fo[i]
     raise AssertionError(f"offset {a} outside every piece")
 n = 0
+widened = 0
 for name, d, t, rel in inf:
     a = ds + rel; b, _ = I.tensor_bytes(d, t, mp, name)
     if name.endswith('engram_k_norm.weight'):
         assert a + b <= sz
         with open(mp, 'rb') as f: f.seek(a); assert set(struct.unpack('<%df' % (b // 4), f.read(b))) == {1.0}
+        continue
+    src0 = orig.get(name)
+    if src0 and src0['type'] == 'BF16' and t in (0, 1):
+        # Widened copy in the manifest: every value must equal the original BF16 value.
+        assert a + b <= sz
+        sf = os.path.join(D, J['shards'][src0['shard']]['file'])
+        with open(sf, 'rb') as fh: fh.seek(src0['offset']); raw = np.frombuffer(fh.read(src0['bytes']), '<u2')
+        ref = (raw.astype(np.uint32) << 16).view(np.float32)
+        with open(mp, 'rb') as fh: fh.seek(a); got = np.frombuffer(fh.read(b), '<f4' if t == 0 else '<f2').astype(np.float32)
+        assert np.array_equal(ref, got), name
+        widened += 1
         continue
     f, off = loc(a); assert loc(a + b - 1)[0] == f
     if name.endswith('engram_embd.weight'):
@@ -28,4 +41,4 @@ for name, d, t, rel in inf:
     sf = os.path.join(D, J['shards'][src['shard']]['file'])
     assert os.path.samefile(f, sf) and off == so, (name, f, off, sf, so)
     n += 1
-print(f'verified {n} tensors at original file offsets; 2 ones tensors in manifest')
+print(f'verified {n} tensors at original file offsets, {widened} widened tensors value-exact, 2 ones tensors')
