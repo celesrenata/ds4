@@ -139,3 +139,19 @@ Thermal: six consecutive 256-token runs drift from 34.3 to 30.8 tok/s decode (ab
 - Verify step (6 rows, synced timers): hc+proj 33 ms, attention+output 62, moe_batch 65 (router + shared expert + routed), head 6. Grouping did not move the synced moe+tail figure measurably.
 - DSpark end to end (2.9K prompt, 256 tokens, --dspark default confidence): grouped 23.0/22.8 tok/s vs ungrouped 22.4/22.5, plain decode 33-35 tok/s in the same session. Acceptance 79% vs 75% (rounding changes accepted drafts).
 - Break-even estimate: with about 2.9 tokens per 6-row cycle and about 20 ms drafting, the 6-row verify must fall below about 70 ms; it is about 170 ms. That needs every part of the verify step 2.4x faster, including per-row attention, which would need a rollback-safe batched attention path. **DSpark stays off for the Coder.**
+
+## 2025-11-28 Expert kernel rewrite round (decode)
+Reference point measured the same day: llama.cpp 786da85 `llama-bench` on this M5 Max and checkpoint: tg128 35.65 +/- 0.90 tok/s, pp512 428, pp2048 372. ds4: 32-35 decode, 380-430 prefill at 2.9K. The engines are at parity.
+
+Cold-cache expert microbench (`DS4_TEST_CODER_COLD=N`: all 192 slots filled, rotating expert ids, about 1.5 GB of weights): same numbers as the warm bench, so the expert kernels are not memory-bound; they are limited by their own structure.
+
+Tried, per expert layer (6 experts, gate+up+down), ms:
+- Generic five dispatches (gate, up, swiglu, down, sum): 0.218 / 0.210 / 0.182 / 0.192 (IQ1_M, IQ2_XS+IQ1_M, IQ2_XXS+IQ2_XS, IQ2_XS+IQ2_XXS).
+- Fused two dispatches (K1 gate+up+SwiGLU, K2 down+sum over slots): 0.201-0.209 / 0.189 / 0.166 / 0.165. Split: IQ1_M K1 0.12 ms for 31 MB (about 260 GB/s), K2 0.09 ms for 15.5 MB (about 170 GB/s).
+- K1 with input staged in threadgroup memory (2x4, 2x8, 4x4): no gain or slower. Rejected.
+- K1 with the IQ1_M grid in threadgroup memory: about 3%. Rejected.
+- K2 with one simdgroup per slot: IQ1_M down 0.094 -> 0.085-0.089; others within noise.
+- End to end (alternating A/B, 3 pairs): generic 31.71 vs fused 31.57 tok/s; fused vs fused+parallel-down 31.85 vs 32.33. No measurable gain.
+Kept as opt-in only: `DS4_METAL_CODER_FUSED_ONE=1` (+ `DS4_CODER_ONE_DOWN_PAR=2|4`, `DS4_CODER_ONE_NR0=2|4`). Correct against the float64 reference.
+
+Why kernel rewrites cannot reach about 60 tok/s here: the 29 ms token is spread over experts (about 8 ms), attention projections and output (Q5_K, about 3.6 GB/token), shared experts, HC, attention core, head. 60 tok/s needs a 16.7 ms token, i.e. every one of these at about 400 GB/s or more at once; today they run at 200-560 GB/s and llama.cpp lands at the same total. A 10% gain on a third of the token is about 3%, below run-to-run noise (about 5% plus about 10% thermal drift over sustained runs).

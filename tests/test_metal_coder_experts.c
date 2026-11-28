@@ -79,6 +79,18 @@ int main(int argc, char **argv) {
                 free(src);
             }
         }
+        /* DS4_TEST_CODER_COLD=N: fill all 192 slots (copies of the 6 real experts)
+         * and time N single-token decodes over rotating expert sets, so weights
+         * come from DRAM rather than cache. Reported before correctness checks. */
+        if (getenv("DS4_TEST_CODER_COLD") && h.tokens == 5) {
+            for (int part = 0; part < 3; part++) {
+                const uint64_t base = part == 0 ? 0 : part == 1 ? up_off : down_off;
+                const uint64_t stride = part == 2 ? h.dbytes : h.gbytes;
+                for (int e = 0; e < E; e++)
+                    if (e != slots[0] && e != slots[1] && e != slots[2] && e != slots[3] && e != slots[4] && e != slots[5])
+                        memcpy(model + base + (uint64_t)e * stride, model + base + (uint64_t)slots[e % SEL] * stride, stride);
+            }
+        }
         float *x = read_exact(f, sizeof(float) * T * D);
         int32_t *ids = read_exact(f, sizeof(int32_t) * T * SEL);
         float *w = read_exact(f, sizeof(float) * T * SEL);
@@ -111,6 +123,35 @@ int main(int argc, char **argv) {
             ds4_gpu_tensor_free(xr); ds4_gpu_tensor_free(ir); ds4_gpu_tensor_free(wr);
         }
         const double e1 = ok ? rel_err(got, want, (size_t)T * D) : INFINITY;
+        if (ok && getenv("DS4_TEST_CODER_COLD") && T == 5) {
+            const int iters = atoi(getenv("DS4_TEST_CODER_COLD"));
+            enum { SETS = 32 };
+            int32_t idset[SETS * SEL];
+            float wset[SETS * SEL];
+            for (int k = 0; k < SETS; k++)
+                for (int j = 0; j < SEL; j++) { idset[k * SEL + j] = (k * SEL + j * 7) % E; wset[k * SEL + j] = 0.2f; }
+            ds4_gpu_tensor *ids_t = ds4_gpu_tensor_alloc(sizeof(idset)), *w_t = ds4_gpu_tensor_alloc(sizeof(wset));
+            ok = ids_t && w_t && ds4_gpu_tensor_write(ids_t, 0, idset, sizeof(idset)) && ds4_gpu_tensor_write(w_t, 0, wset, sizeof(wset));
+            ds4_gpu_tensor *xr = ds4_gpu_tensor_view(xt, 0, (uint64_t)D * 4);
+            struct timespec t0, t1;
+            for (int pass = 0; ok && pass < 2; pass++) {
+                clock_gettime(CLOCK_MONOTONIC, &t0);
+                ok = ds4_gpu_begin_commands() != 0;
+                for (int k = 0; ok && k < (pass ? iters : SETS); k++) {
+                    ds4_gpu_tensor *ir = ds4_gpu_tensor_view(ids_t, (uint64_t)(k % SETS) * SEL * 4, SEL * 4);
+                    ds4_gpu_tensor *wr = ds4_gpu_tensor_view(w_t, (uint64_t)(k % SETS) * SEL * 4, SEL * 4);
+                    ok = ir && wr && ds4_gpu_routed_moe_one_tensor(out, gate, up, mid, down, model, total, 0, up_off, down_off,
+                        h.gt, h.dt, h.gbytes, grow, h.dbytes, drow, D, H, D, ir, wr, E, SEL, CLAMP, xr, NULL, 0, true);
+                    ds4_gpu_tensor_free(ir); ds4_gpu_tensor_free(wr);
+                }
+                ok = ok && ds4_gpu_end_commands() != 0;
+                clock_gettime(CLOCK_MONOTONIC, &t1);
+            }
+            const double ms = ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) / iters;
+            const double bytes = (double)SEL * (2.0 * h.gbytes + h.dbytes);
+            printf("cold layer %2u gate=%u down=%u: %.3f ms per token-layer, %.0f GB/s\n", h.layer, h.gt, h.dt, ms, bytes / ms / 1e6);
+            ds4_gpu_tensor_free(xr); ds4_gpu_tensor_free(ids_t); ds4_gpu_tensor_free(w_t);
+        }
         /* DS4_TEST_CODER_BENCH=N: time N single-token decodes of token 0
          * (6 experts: gate+up+down) and report effective weight bandwidth. */
         if (ok && getenv("DS4_TEST_CODER_BENCH") && T == 5) {
