@@ -8,12 +8,12 @@
 - [x] T5 (composite manifest; see journey) Loader: multi-shard open with Engram as shard 6; metadata aliases `deepseek41.ple.*` / `engram.*`. Fail-closed tests with truncated/missing shard. Depends T3. (R2)
 - [~] T6 (shape variant selected by ds4.variant; Metal 384-only fast paths still to audit) Add a 192-expert V4.1 Coder `ds4_shape` variant and selection (DS4_N_EXPERT is already runtime `g_ds4_shape.n_expert`); regression test on 384 loader. Depends T3. (R3)
 - [~] T7 (reader + tests done; graph wired; parity unverified) IQ4_NL Engram reader in `ds4_engram.c` (row layout per T3), 64-bit offset test, rollback test. Depends T5. (R4)
-- [ ] T8a Dense type gaps: Q5_K token_embd get_rows, Q5_K grouped attn output, BF16 compressor/indexer, F32 hc_fn, BF16 router (see journey table). Depends T5.
-- [ ] T8 Metal kernels: IQ1_M and IQ2_XS routed-expert paths (decode, batched, prefill) plus Q5_K engram_kv; IQ2_XXS reuse (CPU reference first, then decode, batched, prefill, routed experts). Depends T3, T4. (R5)
-- [ ] T9 First native inference with a trusted reference (llama.cpp build for logits comparison). Depends T5-T8. (R6)
+- [x] T8a (done; see journey) Dense type gaps: Q5_K token_embd get_rows, Q5_K grouped attn output, BF16 compressor/indexer, F32 hc_fn, BF16 router (see journey table). Depends T5.
+- [x] T8 (decode+prefill done, tested) Metal kernels: IQ1_M and IQ2_XS routed-expert paths (decode, batched, prefill) plus Q5_K engram_kv; IQ2_XXS reuse (CPU reference first, then decode, batched, prefill, routed experts). Depends T3, T4. (R5)
+- [~] T9 (generation + NLL parity done; long-prompt KL gap open) First native inference with a trusted reference (llama.cpp build for logits comparison). Depends T5-T8. (R6)
 - [ ] T10 Memory accounting printout and budget refusal. Depends T9. (R7.1)
-- [ ] T11 Baseline Q1 benchmark (needs production model path). Independent; run before comparisons. (R7.4)
-- [ ] T12 Prefill/decode profiling and optimization. Depends T9, T11. (R7)
+- [~] T11 (production is Q2, not Q1; one 2.9K-prompt baseline measured) Baseline Q1 benchmark (needs production model path). Independent; run before comparisons. (R7.4)
+- [~] T12 (attention output batched: prefill 137->330 tok/s) Prefill/decode profiling and optimization. Depends T9, T11. (R7)
 - [ ] T13 DSpark compatibility measurement. Depends T9. (R8)
 - [ ] T14 Context ladder 8K..1M. Depends T10. (R7.3)
 - [ ] T15 kvstore identity fields, cross-model rejection tests. Depends T9. (R9.1)
