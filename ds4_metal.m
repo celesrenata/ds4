@@ -22378,7 +22378,9 @@ static int ds4_gpu_matmul_quant_impl_tensor(
          * under --quality (half-precision weights). DS4_Q5_COOP=0 off, 1 / 4 force a variant. */
         if (q5_coop < 0) { const char *e = getenv("DS4_Q5_COOP"); q5_coop = e ? atoi(e) : -1; }
         const int q5_coop_mode = q5_coop >= 0 ? q5_coop :
-            (!g_quality_mode && n_tok >= 4u ? (out_dim >= 16384u ? 1 : 4) : 0);
+            (!g_quality_mode && n_tok >= 4u ? (out_dim >= 16384u ? 1 : 4) :
+             !g_quality_mode && n_tok == 3u && out_dim >= 16384u && out_dim <= 65536u &&
+             !getenv("DS4_Q5_COOP_NO3") ? 1 : 0);   /* q_b at 3 rows */
         if (q5_coop_mode && weight_type == DS4_METAL_TENSOR_Q5_K && n_tok >= 2u && n_tok <= 8u &&
             ds4_gpu_mpp_available() && (in_dim % 256u) == 0 && (out_dim % 16u) == 0) {
             const bool ks4 = q5_coop_mode == 4 && (in_dim % 256u) == 0;
@@ -56590,7 +56592,7 @@ int ds4_gpu_matmul_quant_bf16_tensor(
 int ds4_gpu_dsv41_shared_swiglu_q5_K(ds4_gpu_tensor *mid, const void *model_map, uint64_t model_size,
                                      uint64_t gate_offset, uint64_t up_offset, uint32_t in_dim,
                                      uint32_t out_dim, const ds4_gpu_tensor *x, float clamp) {
-    if (!mid || !x || (in_dim % 256u) || !getenv("DS4_METAL_V41_Q5_SHARED_FUSE")) return 0;   /* opt-in: neutral end to end (shared expert already overlaps the routed experts) */
+    if (!mid || !x || (in_dim % 256u)) return 0;
     if (!g_initialized && !ds4_gpu_init()) return 0;
     if (ds4_gpu_tensor_bytes(mid) < (uint64_t)out_dim * 4u || ds4_gpu_tensor_bytes(x) < (uint64_t)in_dim * 4u) return 0;
     @autoreleasepool {
@@ -56634,7 +56636,7 @@ int ds4_gpu_round_bf16_end(void) {
 
 int ds4_gpu_section_begin(void) {
     if (!g_batch_cb || g_batch_encoder_concurrent || g_conc_section || g_parallel_q8_pending ||
-        !getenv("DS4_METAL_OVERLAP_SECTION")) return 0;   /* opt-in: neutral on the Coder FFN */
+        getenv("DS4_METAL_DISABLE_OVERLAP_SECTION")) return 0;   /* Coder FFN plan 2: +1.1% decode, bit-identical */
     ds4_gpu_close_batch_encoder();
     g_batch_encoder_concurrent = YES;
     g_conc_section = YES;
