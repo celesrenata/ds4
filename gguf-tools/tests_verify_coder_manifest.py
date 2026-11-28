@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Check that every manifest tensor resolves to its original Coder bytes. Usage: CODER_DIR MANIFEST INVENTORY_JSON"""
+import sys, json, os, struct
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import deepseek41_inspect_coder as I, deepseek41_coder_manifest as M
+D, mp, inv = sys.argv[1:4]
+kv = {k: v for k, v, _ in M.raw_kvs(mp)}
+_, inf, ds, _, sz = I.parse(mp)
+files = [os.path.join(os.path.dirname(mp), f) for f in kv['ds4.composite.files']]
+fo, vo, ln = kv['ds4.composite.file_offset'], kv['ds4.composite.virt_offset'], kv['ds4.composite.length']
+J = json.load(open(inv)); orig = {t['name']: t for t in J['tensors']}
+def loc(a):
+    for i in range(len(vo)):
+        if vo[i] <= a < vo[i] + ln[i]: return files[i], a - vo[i] + fo[i]
+    raise AssertionError(f"offset {a} outside every piece")
+n = 0
+for name, d, t, rel in inf:
+    a = ds + rel; b, _ = I.tensor_bytes(d, t, mp, name)
+    if name.endswith('engram_k_norm.weight'):
+        assert a + b <= sz
+        with open(mp, 'rb') as f: f.seek(a); assert set(struct.unpack('<%df' % (b // 4), f.read(b))) == {1.0}
+        continue
+    f, off = loc(a); assert loc(a + b - 1)[0] == f
+    if name.endswith('engram_embd.weight'):
+        src = orig['per_layer_token_embd.weight']; so = src['offset'] + (0 if name.startswith('blk.1.') else 384006168 * 144)
+    else:
+        src = orig[name.replace('engram_q_norm', 'engram_gate')]; so = src['offset']
+    sf = os.path.join(D, J['shards'][src['shard']]['file'])
+    assert os.path.samefile(f, sf) and off == so, (name, f, off, sf, so)
+    n += 1
+print(f'verified {n} tensors at original file offsets; 2 ones tensors in manifest')
