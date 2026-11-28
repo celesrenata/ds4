@@ -1,0 +1,108 @@
+{
+ "model": "deepseek-v4.1-flash",
+ "effort": "medium",
+ "passed": 10,
+ "of": 11,
+ "seconds": 118.8,
+ "results": [
+  {
+   "item": "plan_json",
+   "category": "planning",
+   "pass": false,
+   "seconds": 27.31,
+   "completion_tokens": 352,
+   "reasoning_chars": 1446,
+   "answer": "null"
+  },
+  {
+   "item": "tool_read",
+   "category": "tool-selection",
+   "pass": true,
+   "seconds": 21.49,
+   "completion_tokens": 50,
+   "reasoning_chars": 0,
+   "answer": "I'll read the server config file first."
+  },
+  {
+   "item": "tool_delegate",
+   "category": "coordination",
+   "pass": true,
+   "seconds": 11.89,
+   "completion_tokens": 121,
+   "reasoning_chars": 54,
+   "answer": "[{\"id\": \"call_9b496e1698d030088af947df8a4b946b\", \"type\": \"function\", \"function\": {\"name\": \"delegate\", \"arguments\": \"{\\\"agent\\\":\\\"reviewer\\\",\\\"task\\\":\\\"Review PR #42 for security issues. Examine the changes for vulnerabilities such as injection, authentication/authorization flaws, insecure data handling, secrets exposure, unsafe deserialization, path traversal, and dependency risks. Report findings"
+  },
+  {
+   "item": "contradiction",
+   "category": "requirements",
+   "pass": true,
+   "seconds": 11.07,
+   "completion_tokens": 141,
+   "reasoning_chars": 515,
+   "answer": "CONFLICT: R1,R2"
+  },
+  {
+   "item": "bug_find",
+   "category": "code-review",
+   "pass": true,
+   "seconds": 12.9,
+   "completion_tokens": 123,
+   "reasoning_chars": 431,
+   "answer": "10"
+  },
+  {
+   "item": "security",
+   "category": "security-review",
+   "pass": true,
+   "seconds": 8.98,
+   "completion_tokens": 130,
+   "reasoning_chars": 372,
+   "answer": "SQL injection\n\nThe query concatenates untrusted `name` directly into SQL, allowing an attacker to alter the `WHERE` clause (e.g., `' OR '1'='1`) and bypass authentication or access/modify data. Use parameterized queries instead."
+  },
+  {
+   "item": "nixos",
+   "category": "infrastructure",
+   "pass": true,
+   "seconds": 6.32,
+   "completion_tokens": 89,
+   "reasoning_chars": 244,
+   "answer": "```nix\nnetworking.firewall.allowedTCPPorts = [ 8443 ];\n```"
+  },
+  {
+   "item": "k8s",
+   "category": "infrastructure",
+   "pass": true,
+   "seconds": 4.39,
+   "completion_tokens": 45,
+   "reasoning_chars": 187,
+   "answer": "PodDisruptionBudget"
+  },
+  {
+   "item": "arith",
+   "category": "non-coding",
+   "pass": true,
+   "seconds": 6.73,
+   "completion_tokens": 107,
+   "reasoning_chars": 244,
+   "answer": "215"
+  },
+  {
+   "item": "logic",
+   "category": "non-coding",
+   "pass": true,
+   "seconds": 5.67,
+   "completion_tokens": 89,
+   "reasoning_chars": 319,
+   "answer": "Cy"
+  },
+  {
+   "item": "geo",
+   "category": "non-coding",
+   "pass": true,
+   "seconds": 2.03,
+   "completion_tokens": 28,
+   "reasoning_chars": 107,
+   "answer": "Canberra"
+  }
+ ]
+}
