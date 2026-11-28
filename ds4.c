@@ -44461,7 +44461,9 @@ static bool ds41_before_attention_batch(ds41_gpu_graph *g, ds41_prefill_row *b,
                                          uint32_t il, uint32_t count) {
     if (ds41_engram_layer(il)) {
         const uint32_t i = il == 1 ? 0 : 1;
-        if (!ds41_matmul_batch(b->engram_kv, m, l->engram_kv, b->engram_rows, count, true) ||
+        if ((!ds41_matmul_batch(b->engram_kv, m, l->engram_kv, b->engram_rows, count, true) &&
+             (fprintf(stderr, "ds4: V4.1 layer %u: engram_kv projection failed (%s)\n", il,
+                      tensor_type_name(l->engram_kv->type)), true)) ||
             !ds4_gpu_dsv41_engram_add(b->residual, b->engram_kv,
                 g->engram_q_norm[i], g->engram_k_norm[i], g->image_count ? g->image_text_mask : NULL,
                 DS4_N_EMBD, count, DS4_RMS_EPS))
@@ -44470,12 +44472,18 @@ static bool ds41_before_attention_batch(ds41_gpu_graph *g, ds41_prefill_row *b,
     /* V4.1 consumes the preceding sublayer's mixer, not the newly computed one. */
     if (ds41_hc_block_input_rows(b, m, l, false, il ? b->ffn_split : b->pre,
                                  il ? 2u * DS4_N_HC + DS4_N_HC * DS4_N_HC : DS4_N_HC, count)) return true;
-    if (!ds41_hc_mix_batch(b, m, l, false, count)) return false;
+    if (!ds41_hc_mix_batch(b, m, l, false, count)) {
+        fprintf(stderr, "ds4: V4.1 layer %u: batched HC attention mix failed (fn %s, %u rows)\n",
+                il, tensor_type_name(l->hc_attn_fn->type), count);
+        return false;
+    }
     const bool mixed = il ?
         ds4_gpu_hc_weighted_sum_split_tensor(b->x, b->residual, b->ffn_split, DS4_N_EMBD, DS4_N_HC) :
         ds4_gpu_hc_weighted_sum_tensor(b->x, b->residual, b->pre, DS4_N_EMBD, DS4_N_HC);
-    return mixed && ds4_gpu_dsv41_quantize(b->x, DS4_N_EMBD, count, DS4_V41_BF16) &&
+    const bool ok = mixed && ds4_gpu_dsv41_quantize(b->x, DS4_N_EMBD, count, DS4_V41_BF16) &&
         ds41_norm_batch(b->norm, b->x, m, l->attn_norm, count);
+    if (!ok) fprintf(stderr, "ds4: V4.1 layer %u: HC weighted sum/norm failed (mixed=%d)\n", il, (int)mixed);
+    return ok;
 }
 
 /* The attention output rows expanded into after_attn where the backend fuses it. */
@@ -45541,6 +45549,7 @@ static bool ds41_graph_prefill_sweep(ds41_gpu_graph *g, const ds4_model *m,
         return false;
     const bool profile = getenv("DS4_METAL_GRAPH_PREFILL_PROFILE") != NULL;
     const bool stage_profile = getenv("DS4_METAL_V41_STAGE_PROFILE") != NULL;
+    bool stage_failed = false;
     const bool batch_moe = !getenv("DS4_METAL_DISABLE_V41_BATCH_MOE");
     const bool batch_attention = !getenv("DS4_METAL_DISABLE_V41_BATCH_ATTN");
     const bool batch_core = batch_attention && !getenv("DS4_METAL_DISABLE_V41_BATCH_CORE");
@@ -45759,6 +45768,10 @@ static bool ds41_graph_prefill_sweep(ds41_gpu_graph *g, const ds4_model *m,
             const double t_engram = profile ? now_sec() : 0;
             double stage_start = stage_profile ? now_sec() : 0;
 #define DS41_STAGE(label) do { \
+                if (!ok && !stage_failed) { \
+                    stage_failed = true; \
+                    fprintf(stderr, "ds4: V4.1 prefill layer %u failed in stage ending '%s'\n", il, (label)); \
+                } \
                 if (ok && stage_profile) { \
                     ok = ds4_gpu_end_commands() != 0; \
                     const double now = now_sec(); \
