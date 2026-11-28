@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
+#include <math.h>
 
 static double now_ms(void) {
     struct timespec t;
@@ -54,7 +55,13 @@ int main(int argc, char **argv) {
             ds4_gpu_end_commands();
         }
         const double ms = (now_ms() - t0) / iters;
-        printf("%-30s %8.3f ms  %6.0f GB/s\n", shapes[s].name, ms, bytes / ms / 1e6);
+        /* checksum of the last dispatch (copy (iters-1) % copies) for kernel A/B correctness */
+        float *yo = malloc(shapes[s].out * sizeof(float));
+        double cs = 0, ca = 0;
+        if (ds4_gpu_tensor_read(yt, 0, yo, shapes[s].out * 4ull))
+            for (uint32_t i = 0; i < shapes[s].out; i++) { cs += yo[i] * (double)((i % 7) + 1); ca += fabs(yo[i]); }
+        printf("%-30s %8.3f ms  %6.0f GB/s  sum %.9g abs %.9g\n", shapes[s].name, ms, bytes / ms / 1e6, cs, ca);
+        free(yo);
         ds4_gpu_tensor_free(xt); ds4_gpu_tensor_free(yt); free(x); munmap(w, map);
     }
     return 0;
