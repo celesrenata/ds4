@@ -2988,7 +2988,9 @@ enum {
     DS4_TENSOR_Q6_K     = 14,
     DS4_TENSOR_Q8_K     = 15,
     DS4_TENSOR_IQ2_XXS  = 16,
+    DS4_TENSOR_IQ2_XS   = 17,
     DS4_TENSOR_IQ1_S    = 19,
+    DS4_TENSOR_IQ1_M    = 29,
     DS4_TENSOR_I8       = 24,
     DS4_TENSOR_I32      = 26,
     DS4_TENSOR_BF16     = 30,
@@ -3041,6 +3043,13 @@ typedef struct ds4_model {
     uint64_t composite_region; /* reserved, mapped bytes == size after open */
     uint64_t disk_virt, disk_file_offset, disk_length;
 } ds4_model;
+/* Set by config_validate_deepseek41_model for the ISTA GSQ-RCO Coder: its
+ * dense tensors keep the published types (Q5_K, F32, exact F32/F16 widenings
+ * of BF16), which the generic dense paths serve instead of Q8_0/F16 fast paths. */
+static bool g_ds4_gsq_rco_coder;
+static uint32_t ds41_coder_f32(const ds4_tensor *t) {
+    return g_ds4_gsq_rco_coder && t && t->type == DS4_TENSOR_F32 ? DS4_TENSOR_F32 : DS4_TENSOR_F16;
+}
 
 static uint64_t scalar_value_size(uint32_t type) {
     switch (type) {
@@ -5835,7 +5844,10 @@ static bool tensor_is_routed_expert_type(uint32_t type) {
            type == DS4_TENSOR_Q4_K ||
            type == DS4_TENSOR_Q5_K ||
            type == DS4_TENSOR_Q6_K ||
-           type == DS4_TENSOR_MXFP4;
+           type == DS4_TENSOR_MXFP4 ||
+           /* GSQ-RCO Coder experts; Metal kernels only (metal/moe.metal). */
+           type == DS4_TENSOR_IQ2_XS ||
+           type == DS4_TENSOR_IQ1_M;
 }
 
 static DS4_MAYBE_UNUSED uint64_t routed_expert_block_bytes(uint32_t type) {
@@ -5848,6 +5860,8 @@ static DS4_MAYBE_UNUSED uint64_t routed_expert_block_bytes(uint32_t type) {
     case DS4_TENSOR_Q5_K:    return sizeof(block_q5_K);
     case DS4_TENSOR_Q6_K:    return sizeof(block_q6_K);
     case DS4_TENSOR_MXFP4:   return sizeof(block_mxfp4);
+    case DS4_TENSOR_IQ2_XS:  return 74; /* ggml block_iq2_xs */
+    case DS4_TENSOR_IQ1_M:   return 56; /* ggml block_iq1_m */
     default:                 ds4_die("unsupported routed expert tensor type");
     }
     return 0;
@@ -6758,6 +6772,9 @@ static void weights_validate_layout(
     if (require_token_embd && !w->token_embd) ds4_die("required token embedding tensor is missing");
     if (w->token_embd) {
         /* V4.1 Metal also embeds through a Q6_K get-rows (Unsloth dense). */
+        if (g_ds4_gsq_rco_coder && w->token_embd->type == DS4_TENSOR_Q5_K)
+            tensor_expect_layout(w->token_embd, DS4_TENSOR_Q5_K, 2, DS4_N_EMBD, DS4_N_VOCAB, 0);
+        else
         tensor_expect_layout(w->token_embd,
             DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41 &&
             w->token_embd->type == DS4_TENSOR_Q6_K ? DS4_TENSOR_Q6_K : DS4_TENSOR_F16,
@@ -6785,7 +6802,7 @@ static void weights_validate_layout(
             exit(1);
         }
 
-        tensor_expect_layout(l->hc_attn_fn,     DS4_TENSOR_F16,  2, hc_dim, hc_mix_dim, 0);
+        tensor_expect_layout(l->hc_attn_fn,     ds41_coder_f32(l->hc_attn_fn), 2, hc_dim, hc_mix_dim, 0);
         tensor_expect_layout(l->hc_attn_scale,  DS4_TENSOR_F32,  1, 3, 0, 0);
         tensor_expect_layout(l->hc_attn_base,   DS4_TENSOR_F32,  1, hc_mix_dim, 0, 0);
         tensor_expect_layout(l->attn_norm,      DS4_TENSOR_F32,  1, DS4_N_EMBD, 0, 0);
@@ -6799,20 +6816,23 @@ static void weights_validate_layout(
         tensor_expect_dense_quant_layout(l->attn_output_b,  2, out_low_dim, DS4_N_EMBD, 0);
 
         if (DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41) {
-            /* The V4.1 grouped output kernels consume Q8 blocks directly. */
-            tensor_expect_layout(l->attn_output_a, DS4_TENSOR_Q8_0, 2,
-                DS4_N_HEAD_DIM * (DS4_N_HEAD / DS4_N_OUT_GROUP), out_low_dim, 0);
-            tensor_expect_layout(l->attn_output_b, DS4_TENSOR_Q8_0, 2,
-                out_low_dim, DS4_N_EMBD, 0);
+            /* The V4.1 grouped output kernels consume Q8 blocks directly;
+             * the Coder's Q5_K output projections take the dense-quant path. */
+            if (!g_ds4_gsq_rco_coder) {
+                tensor_expect_layout(l->attn_output_a, DS4_TENSOR_Q8_0, 2,
+                    DS4_N_HEAD_DIM * (DS4_N_HEAD / DS4_N_OUT_GROUP), out_low_dim, 0);
+                tensor_expect_layout(l->attn_output_b, DS4_TENSOR_Q8_0, 2,
+                    out_low_dim, DS4_N_EMBD, 0);
+            }
             if (ds41_kv_source(il)) {
-                tensor_expect_layout(l->attn_compressor_kv, DS4_TENSOR_F16, 2,
+                tensor_expect_layout(l->attn_compressor_kv, ds41_coder_f32(l->attn_compressor_kv), 2,
                                      DS4_N_EMBD, DS4_N_HEAD_DIM, 0);
                 tensor_expect_layout(l->attn_compressor_norm, DS4_TENSOR_F32, 1,
                                      DS4_N_HEAD_DIM, 0, 0);
                 if (ratio == 2)
-                    tensor_expect_layout(l->attn_compressor_gate, DS4_TENSOR_F16, 2,
+                    tensor_expect_layout(l->attn_compressor_gate, ds41_coder_f32(l->attn_compressor_gate), 2,
                                          DS4_N_EMBD, DS4_N_HEAD_DIM, 0);
-                tensor_expect_layout(l->indexer_attn_k, DS4_TENSOR_F16, 2,
+                tensor_expect_layout(l->indexer_attn_k, ds41_coder_f32(l->indexer_attn_k), 2,
                                      DS4_N_HEAD_DIM, DS4_N_INDEXER_HEAD_DIM, 0);
                 tensor_expect_layout(l->indexer_k_norm, DS4_TENSOR_F32, 1,
                                      DS4_N_INDEXER_HEAD_DIM, 0, 0);
@@ -6821,7 +6841,7 @@ static void weights_validate_layout(
                 tensor_expect_layout(l->indexer_attn_q_b, DS4_TENSOR_F16, 2,
                                      DS4_N_LORA_Q,
                                      DS4_N_INDEXER_HEAD * DS4_N_INDEXER_HEAD_DIM, 0);
-                tensor_expect_layout(l->indexer_proj, DS4_TENSOR_F16, 2,
+                tensor_expect_layout(l->indexer_proj, ds41_coder_f32(l->indexer_proj), 2,
                                      DS4_N_EMBD, DS4_N_INDEXER_HEAD, 0);
             }
             if (ds41_engram_layer(il)) {
@@ -6855,7 +6875,7 @@ static void weights_validate_layout(
             tensor_expect_layout(l->indexer_compressor_norm,   DS4_TENSOR_F32, 1, DS4_N_INDEXER_HEAD_DIM, 0, 0);
         }
 
-        tensor_expect_layout(l->hc_ffn_fn,      DS4_TENSOR_F16,  2, hc_dim, hc_mix_dim, 0);
+        tensor_expect_layout(l->hc_ffn_fn,      ds41_coder_f32(l->hc_ffn_fn), 2, hc_dim, hc_mix_dim, 0);
         tensor_expect_layout(l->hc_ffn_scale,   DS4_TENSOR_F32,  1, 3, 0, 0);
         tensor_expect_layout(l->hc_ffn_base,    DS4_TENSOR_F32,  1, hc_mix_dim, 0, 0);
         tensor_expect_layout(l->ffn_norm,       DS4_TENSOR_F32,  1, DS4_N_EMBD, 0, 0);
@@ -7735,6 +7755,7 @@ static bool ds4_model_is_gsq_rco_coder(const ds4_model *m) {
 static void config_validate_deepseek41_model(const ds4_model *m) {
     g_ds4_shape = DS4_SHAPE_FLASH41;
     const bool coder = ds4_model_is_gsq_rco_coder(m);
+    g_ds4_gsq_rco_coder = coder;
     if (coder) {
         /* ISTA GSQ-RCO Coder: 192 of 384 routed experts kept, router compacted. */
         g_ds4_shape.name = "DeepSeek V4.1 Flash 1017 GSQ-RCO Coder";

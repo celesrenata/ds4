@@ -15,11 +15,16 @@ Lossless normalizations, each checked:
     two per-layer views blk.{1,14}.engram_embd at their row boundaries;
   * blk.L.engram_gate (== f32(q_norm*k_norm), proven bit-exact) becomes
     engram_q_norm, and engram_k_norm is an all-ones F32 tensor stored in this
-    manifest (x*1.0f == x exactly, so the gate product is unchanged).
+    manifest (x*1.0f == x exactly, so the gate product is unchanged);
+  * exact type widening, stored in this manifest: BF16 -> F32 for the router,
+    compressor and indexer attn_k/proj (the ds4 V4.1 graph has F32 paths but
+    no BF16 kernels there), and BF16 -> F16 for indexer.attn_q_b, which is
+    verified value-exact before it is written.  Nothing is rounded.
 
 Usage: deepseek41_coder_manifest.py CODER_DIR REFERENCE_V41.gguf OUT.gguf
 """
 import json, os, struct, sys
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deepseek41_inspect_coder as insp  # noqa: E402
@@ -30,7 +35,10 @@ CODER_REPO = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF"
 CODER_REV = "54229d38d588a66d1c6cff08af7b281b9326c656"
 ENGRAM_FILE = "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"
 GGUF_U32, GGUF_STRING, GGUF_ARRAY, GGUF_U64 = 4, 8, 9, 10
-IQ4_NL, F32 = 20, 0
+IQ4_NL, F32, F16, BF16 = 20, 0, 1, 30
+WIDEN_F32 = ("ffn_gate_inp.weight", "attn_compressor_kv.weight", "attn_compressor_gate.weight",
+             "indexer.attn_k.weight", "indexer.proj.weight")
+EXACT_F16 = ("indexer.attn_q_b.weight",)
 
 
 def pstr(s):
@@ -206,7 +214,22 @@ def main():
         pieces.append({"path": p, "file_offset": floor, "length": size - floor, "data": ds,
                        "file_size": size, "mapped": int(idx < 4), "infos": infos})
     names = set()
-    ones = struct.pack("<%df" % (5120 * 4), *([1.0] * (5120 * 4)))
+    derived = bytearray()
+
+    def add_blob(b):
+        while len(derived) % ALIGN:
+            derived.append(0)
+        off = len(derived)
+        derived.extend(b)
+        return off
+    ones_off = add_blob(struct.pack("<%df" % (5120 * 4), *([1.0] * (5120 * 4))))
+
+    def bf16_values(pc, off, n):
+        with open(pc["path"], "rb") as f:
+            f.seek(pc["data"] + off)
+            raw = np.frombuffer(f.read(2 * n), dtype="<u2")
+        return (raw.astype(np.uint32) << 16).view(np.float32)
+    widened = {"f32": 0, "f16": 0}
     # Directory entries: (name, dims, type, piece_index or -1 for manifest blob, offset in piece data)
     entries = []
     for pi, pc in enumerate(pieces):
@@ -222,11 +245,28 @@ def main():
                 if ty != F32 or dims != [5120, 4]: fail(f"unexpected {name}")
                 layer = name.split(".")[1]
                 entries.append((f"blk.{layer}.engram_q_norm.weight", dims, ty, pi, off))
-                entries.append((f"blk.{layer}.engram_k_norm.weight", dims, ty, -1, 0))
+                entries.append((f"blk.{layer}.engram_k_norm.weight", dims, ty, -1, ones_off))
             else:
                 if name.endswith("ffn_gate_inp.weight") and dims[1] != n_expert: fail(f"{name} router width")
                 if "_exps." in name and dims[2] != n_expert: fail(f"{name} expert count")
-                entries.append((name, dims, ty, pi, off))
+                n = 1
+                for dd in dims:
+                    n *= dd
+                if ty == BF16 and name.endswith(WIDEN_F32):
+                    x = bf16_values(pc, off, n)
+                    entries.append((name, dims, F32, -1, add_blob(x.astype("<f4").tobytes())))
+                    widened["f32"] += 1
+                elif ty == BF16 and name.endswith(EXACT_F16):
+                    x = bf16_values(pc, off, n)
+                    h = x.astype(np.float16)
+                    if not np.array_equal(h.astype(np.float32), x):
+                        fail(f"{name} is not exactly F16")
+                    entries.append((name, dims, F16, -1, add_blob(h.astype("<f2").tobytes())))
+                    widened["f16"] += 1
+                elif ty == BF16:
+                    fail(f"BF16 tensor {name} has no exact conversion rule")
+                else:
+                    entries.append((name, dims, ty, pi, off))
     if len(names) != coder["split.tensors.count"]: fail("tensor count mismatch")
 
     kv_blob = b"".join(records)
@@ -249,7 +289,7 @@ def main():
         dir_size = sum(len(pstr(n)) + 4 + 8 * len(d) + 4 + 8 for n, d, *_ in entries)
         hdr_len = len(header_bytes(comp_recs(), b"\0" * dir_size))
         data_pos = (hdr_len + ALIGN - 1) // ALIGN * ALIGN
-        manifest_end = data_pos + len(ones)
+        manifest_end = data_pos + len(derived)
         v = (manifest_end + PAGE - 1) // PAGE * PAGE
         new = []
         for pc in pieces:
@@ -260,7 +300,7 @@ def main():
     dir_blob = b""
     for name, dims, ty, pi, off in entries:
         if pi < 0:
-            abs_off = data_pos
+            abs_off = data_pos + off
         else:
             pc = pieces[pi]
             abs_off = virt[pi] + (pc["data"] - pc["file_offset"]) + off
@@ -272,9 +312,9 @@ def main():
     if (len(hdr) + ALIGN - 1) // ALIGN * ALIGN != data_pos: fail("layout did not converge")
     tmp = out_path + ".tmp"
     with open(tmp, "wb") as f:
-        f.write(hdr + b"\0" * (data_pos - len(hdr)) + ones)
+        f.write(hdr + b"\0" * (data_pos - len(hdr)) + bytes(derived))
     os.replace(tmp, out_path)
-    print(json.dumps({"manifest": out_path, "bytes": data_pos + len(ones), "tensors": len(entries),
+    print(json.dumps({"manifest": out_path, "bytes": data_pos + len(derived), "widened": widened, "tensors": len(entries),
                       "virt_offset": virt, "resident_end": virt[3] + pieces[3]["length"],
                       "engram_rows": rows}, indent=1))
 
