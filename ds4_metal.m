@@ -392,6 +392,7 @@ static id<MTLComputePipelineState> g_get_rows_q8_0_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q4_0_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q4_K_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q6_K_pipeline;
+static id<MTLComputePipelineState> g_get_rows_q5_K_pipeline;
 static id<MTLComputePipelineState> g_repeat_f32_pipeline;
 static id<MTLComputePipelineState> g_concat_pipeline;
 static id<MTLComputePipelineState> g_cpy_f32_f32_pipeline;
@@ -12798,6 +12799,7 @@ void ds4_gpu_cleanup(void) {
         g_get_rows_q4_0_pipeline = nil;
         g_get_rows_q4_K_pipeline = nil;
         g_get_rows_q6_K_pipeline = nil;
+        g_get_rows_q5_K_pipeline = nil;
         g_repeat_f32_pipeline = nil;
         g_concat_pipeline = nil;
         g_cpy_f32_f32_pipeline = nil;
@@ -13325,6 +13327,18 @@ static int ds4_gpu_encode_get_rows_quant(
         block_width = 256u;
     } else if (weight_type == DS4_METAL_TENSOR_Q6_K) {
         pipeline = g_get_rows_q6_K_pipeline;
+        block_width = 256u;
+    } else if (weight_type == DS4_METAL_TENSOR_Q5_K) {
+        if (!g_get_rows_q5_K_pipeline) {
+            NSError *error = nil;
+            id<MTLFunction> fn = [g_library newFunctionWithName:@"kernel_get_rows_q5_K_f32"];
+            g_get_rows_q5_K_pipeline = fn ? [g_device newComputePipelineStateWithFunction:fn error:&error] : nil;
+            if (!g_get_rows_q5_K_pipeline) {
+                fprintf(stderr, "ds4: Metal kernel_get_rows_q5_K_f32 unavailable\n");
+                return 0;
+            }
+        }
+        pipeline = g_get_rows_q5_K_pipeline;
         block_width = 256u;
     }
     if (!pipeline || block_width == 0) return 0;
