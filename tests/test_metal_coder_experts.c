@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { D = 5120, H = 2304, SEL = 6, E = 192 };
@@ -110,6 +111,32 @@ int main(int argc, char **argv) {
             ds4_gpu_tensor_free(xr); ds4_gpu_tensor_free(ir); ds4_gpu_tensor_free(wr);
         }
         const double e1 = ok ? rel_err(got, want, (size_t)T * D) : INFINITY;
+        /* DS4_TEST_CODER_BENCH=N: time N single-token decodes of token 0
+         * (6 experts: gate+up+down) and report effective weight bandwidth. */
+        if (ok && getenv("DS4_TEST_CODER_BENCH") && T == 5) {
+            const int iters = atoi(getenv("DS4_TEST_CODER_BENCH"));
+            ds4_gpu_tensor *xr = ds4_gpu_tensor_view(xt, 0, (uint64_t)D * 4);
+            ds4_gpu_tensor *ir = ds4_gpu_tensor_view(it, 0, SEL * 4);
+            ds4_gpu_tensor *wr = ds4_gpu_tensor_view(wt, 0, SEL * 4);
+            for (int pass = 0; ok && pass < 2; pass++) {
+                struct timespec t0, t1;
+                clock_gettime(CLOCK_MONOTONIC, &t0);
+                ok = ds4_gpu_begin_commands() != 0;
+                for (int k = 0; ok && k < (pass ? iters : 3); k++)
+                    ok = ds4_gpu_routed_moe_one_tensor(out, gate, up, mid, down, model, total, 0, up_off, down_off,
+                        h.gt, h.dt, h.gbytes, grow, h.dbytes, drow, D, H, D, ir, wr, E, SEL, CLAMP,
+                        xr, NULL, 0, true);
+                ok = ok && ds4_gpu_end_commands() != 0;
+                clock_gettime(CLOCK_MONOTONIC, &t1);
+                if (pass) {
+                    const double ms = ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) / iters;
+                    const double bytes = (double)SEL * (2.0 * h.gbytes + h.dbytes);
+                    printf("bench layer %2u gate=%u down=%u: %.3f ms per token-layer, %.0f GB/s\n",
+                           h.layer, h.gt, h.dt, ms, bytes / ms / 1e6);
+                }
+            }
+            ds4_gpu_tensor_free(xr); ds4_gpu_tensor_free(ir); ds4_gpu_tensor_free(wr);
+        }
         /* Prefill: all tokens in one batched dispatch. */
         bool half_mid = false;
         ok = ok && ds4_gpu_tensor_fill_f32(out, NAN, T * D) &&

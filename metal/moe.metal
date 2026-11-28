@@ -3309,6 +3309,8 @@ void kernel_mul_mv_iq1_m_f32_impl(
         uint3  tgpig,
         ushort tiisg,
         ushort sgitg) {
+    /* Structure of llama.cpp kernel_mul_mv_iq1_m_f32_impl (MIT): nibble grid
+     * (value + 1) and the -1 +/- delta term folded into per-8 input sums. */
     const short NSG = FC_mul_mv_nsg;
     const int nb = args.ne00/QK_K;
     const int r0 = tgpig.x;
@@ -3319,34 +3321,46 @@ void kernel_mul_mv_iq1_m_f32_impl(
     const uint i13 = im/args.ne12;
     const uint64_t offset0 = first_row*args.nb01 + (i12/args.r2)*args.nb02 + (i13/args.r3)*args.nb03;
     const uint64_t offset1 =        r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
-    device const float * y = (device const float *) (src1 + offset1);
+    device const block_iq1_m * x = (device const block_iq1_m *) (src0 + offset0);
+    device const float       * y = (device const float       *) (src1 + offset1);
     float yl[32];
     float sumf[nr0]={0.f};
     const int nb32 = nb * (QK_K / 32);
     device const float * y4 = y + 32 * tiisg;
     for (int ib32 = tiisg; ib32 < nb32; ib32 += 32) {
-        for (short i = 0; i < 32; ++i) yl[i] = y4[i];
+        float4 sumy = {0.f};
+        for (short i = 0; i < 8; ++i) {
+            yl[i+ 0] = y4[i+ 0]; sumy[0] += yl[i+ 0];
+            yl[i+ 8] = y4[i+ 8]; sumy[1] += yl[i+ 8];
+            yl[i+16] = y4[i+16]; sumy[2] += yl[i+16];
+            yl[i+24] = y4[i+24]; sumy[3] += yl[i+24];
+        }
         const int ibl = ib32 / (QK_K / 32);
         const int ib  = ib32 % (QK_K / 32);
+        device const block_iq1_m * xr = x + ibl;
+        device const uint8_t  * qs = xr->qs + 4 * ib;
+        device const uint8_t  * qh = xr->qh + 2 * ib;
+        device const uint16_t * sc = (device const uint16_t *)xr->scales;
         for (short row = 0; row < nr0 && first_row + row < args.ne01; row++) {
-            device const block_iq1_m * xr = (device const block_iq1_m *)(src0 + offset0 + (uint64_t)row*args.nb01) + ibl;
-            device const ushort * sc = (device const ushort *)xr->scales;
-            const float d = ds4_iq1m_scale(xr);
-            device const uint8_t * qs = xr->qs + 4*ib;
-            device const uint8_t * qh = xr->qh + 2*ib;
-            const float dl1 = d * (float)(2*((sc[ib/2] >> (6*(ib%2))) & 7) + 1);
-            const float dl2 = d * (float)(2*((sc[ib/2] >> (6*(ib%2) + 3)) & 7) + 1);
-            float s1 = 0.f, s2 = 0.f;
-            for (short l = 0; l < 4; ++l) {
-                const uint8_t h = qh[l/2];
-                const uint idx = qs[l] | (((l & 1) ? ((uint)h << 4) : ((uint)h << 8)) & 0x700);
-                const float delta = (h & ((l & 1) ? 0x80 : 0x08)) ? -0.125f : 0.125f;
-                constant char * grid = (constant char *)(iq1s_grid + idx);
-                float s = 0.f;
-                for (short j = 0; j < 8; ++j) s += yl[8*l + j] * ((float)grid[j] + delta);
-                if (l < 2) s1 += s; else s2 += s;
+            const ushort su = (sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0) | ((sc[2] >> 4) & 0x0f00) | (sc[3] & 0xf000);
+            constant uint8_t * grid1 = (constant uint8_t *)(ds4_metal_iq1s_grid_gpu + (qs[0] | ((qh[0] << 8) & 0x700)));
+            constant uint8_t * grid2 = (constant uint8_t *)(ds4_metal_iq1s_grid_gpu + (qs[1] | ((qh[0] << 4) & 0x700)));
+            constant uint8_t * grid3 = (constant uint8_t *)(ds4_metal_iq1s_grid_gpu + (qs[2] | ((qh[1] << 8) & 0x700)));
+            constant uint8_t * grid4 = (constant uint8_t *)(ds4_metal_iq1s_grid_gpu + (qs[3] | ((qh[1] << 4) & 0x700)));
+            float2 sum = {0.f};
+            for (short j = 0; j < 4; ++j) {
+                sum[0] += yl[j+ 0] * (grid1[j] & 0xf) + yl[j+ 4] * (grid1[j] >> 4)
+                        + yl[j+ 8] * (grid2[j] & 0xf) + yl[j+12] * (grid2[j] >> 4);
+                sum[1] += yl[j+16] * (grid3[j] & 0xf) + yl[j+20] * (grid3[j] >> 4)
+                        + yl[j+24] * (grid4[j] & 0xf) + yl[j+28] * (grid4[j] >> 4);
             }
-            sumf[row] += dl1 * s1 + dl2 * s2;
+            const float delta1 = sumy[0] * (qh[0] & 0x08 ? -1.125f : -0.875f) + sumy[1] * (qh[0] & 0x80 ? -1.125f : -0.875f);
+            const float delta2 = sumy[2] * (qh[1] & 0x08 ? -1.125f : -0.875f) + sumy[3] * (qh[1] & 0x80 ? -1.125f : -0.875f);
+            sumf[row] += (float)as_type<half>(su) * ((sum[0] + delta1) * (float)(2*((sc[ib/2] >> (6*(ib%2)+0)) & 7) + 1) +
+                                                    (sum[1] + delta2) * (float)(2*((sc[ib/2] >> (6*(ib%2)+3)) & 7) + 1));
+            sc += args.nb01/2;
+            qs += args.nb01;
+            qh += args.nb01;
         }
         y4 += 32 * 32;
     }
