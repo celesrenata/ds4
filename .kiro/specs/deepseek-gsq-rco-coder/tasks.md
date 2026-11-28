@@ -11,12 +11,12 @@
 - [x] T8a (done; see journey) Dense type gaps: Q5_K token_embd get_rows, Q5_K grouped attn output, BF16 compressor/indexer, F32 hc_fn, BF16 router (see journey table). Depends T5.
 - [x] T8 (decode+prefill done, tested) Metal kernels: IQ1_M and IQ2_XS routed-expert paths (decode, batched, prefill) plus Q5_K engram_kv; IQ2_XXS reuse (CPU reference first, then decode, batched, prefill, routed experts). Depends T3, T4. (R5)
 - [~] T9 (generation + NLL parity done; long-prompt KL gap open) First native inference with a trusted reference (llama.cpp build for logits comparison). Depends T5-T8. (R6)
-- [ ] T10 Memory accounting printout and budget refusal. Depends T9. (R7.1)
+- [~] T10 (engine plan lines recorded; no budget refusal added) Memory accounting printout and budget refusal. Depends T9. (R7.1)
 - [~] T11 (production is Q2, not Q1; one 2.9K-prompt baseline measured) Baseline Q1 benchmark (needs production model path). Independent; run before comparisons. (R7.4)
 - [~] T12 (attention output batched: prefill 137->330 tok/s) Prefill/decode profiling and optimization. Depends T9, T11. (R7)
-- [ ] T13 DSpark compatibility measurement. Depends T9. (R8)
-- [ ] T14 Context ladder 8K..1M. Depends T10. (R7.3)
-- [ ] T15 kvstore identity fields, cross-model rejection tests. Depends T9. (R9.1)
-- [ ] T16 Server model id, API smoke tests, OmniRoute experimental entry. Depends T9. (R9.2)
-- [ ] T17 Quality gate vs Q1 on Menagerie tasks; GO / CONDITIONAL GO / NO-GO. Depends T12-T16. (R10)
+- [x] T13 (exact under --quality; net slower; see journey) DSpark compatibility measurement. Depends T9. (R8)
+- [x] T14 (5/5 retrieval up to 1,027,259 tokens) Context ladder 8K..1M. Depends T10. (R7.3)
+- [x] T15 (model id 7; isolation both ways) kvstore identity fields, cross-model rejection tests. Depends T9. (R9.1)
+- [~] T16 (server id + API verified; OmniRoute entry prepared, not applied) Server model id, API smoke tests, OmniRoute experimental entry. Depends T9. (R9.2)
+- [~] T17 (11-item preliminary eval; real Menagerie eval pending) Quality gate vs Q1 on Menagerie tasks; GO / CONDITIONAL GO / NO-GO. Depends T12-T16. (R10)
 - [ ] T18 Docs `docs/GSQ_RCO_*.md`, rollback procedure. Continuous.

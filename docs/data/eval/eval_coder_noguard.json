@@ -1,0 +1,108 @@
+{
+ "model": "deepseek-v4.1-flash-1017-gsq-rco-coder",
+ "effort": "medium",
+ "passed": 9,
+ "of": 11,
+ "seconds": 166.1,
+ "results": [
+  {
+   "item": "plan_json",
+   "category": "planning",
+   "pass": false,
+   "seconds": 51.35,
+   "completion_tokens": 1749,
+   "reasoning_chars": 6628,
+   "answer": "{\"tasks\":[{\"id\":\"inspect-users-api\",\"title\":\"Inspect users table schema and GET /users/{id} implementation\",\"depends_on\":[]},{\"id\":\"migration-add-last-login-at\",\"title\":\"Create PostgreSQL migration adding last_login_at timestamp column to users\",\"depends_on\":[\"inspect-users-api\"]},{\"id\":\"apply-migration\",\"title\":\"Apply migration to target PostgreSQL environments and verify column\",\"depends_on\":[\"m"
+  },
+  {
+   "item": "tool_read",
+   "category": "tool-selection",
+   "pass": true,
+   "seconds": 2.71,
+   "completion_tokens": 51,
+   "reasoning_chars": 0,
+   "answer": "I'll start by reading the server config file."
+  },
+  {
+   "item": "tool_delegate",
+   "category": "coordination",
+   "pass": true,
+   "seconds": 3.18,
+   "completion_tokens": 84,
+   "reasoning_chars": 114,
+   "answer": "[{\"id\": \"call_029d1b09106d00f8c2babc75936c0cdc\", \"type\": \"function\", \"function\": {\"name\": \"delegate\", \"arguments\": \"{\\\"agent\\\":\\\"reviewer\\\",\\\"task\\\":\\\"Review PR #42 for security issues.\\\"}\"}}]"
+  },
+  {
+   "item": "contradiction",
+   "category": "requirements",
+   "pass": true,
+   "seconds": 6.72,
+   "completion_tokens": 214,
+   "reasoning_chars": 766,
+   "answer": "CONFLICT: R1,R2"
+  },
+  {
+   "item": "bug_find",
+   "category": "code-review",
+   "pass": true,
+   "seconds": 4.17,
+   "completion_tokens": 122,
+   "reasoning_chars": 427,
+   "answer": "10"
+  },
+  {
+   "item": "security",
+   "category": "security-review",
+   "pass": true,
+   "seconds": 7.17,
+   "completion_tokens": 235,
+   "reasoning_chars": 706,
+   "answer": "SQL injection\n\nThe query concatenates untrusted `name` directly into SQL, so input like `' OR '1'='1` can alter the query. Use a parameterized query instead, e.g.:\n\n```python\ncur.execute(\"SELECT * FROM users WHERE name = ?\", (name,))\n```\n\n(Use `%s` for psycopg/PostgreSQL-style placeholders if applicable.)"
+  },
+  {
+   "item": "nixos",
+   "category": "infrastructure",
+   "pass": true,
+   "seconds": 6.5,
+   "completion_tokens": 214,
+   "reasoning_chars": 719,
+   "answer": "`networking.firewall.allowedTCPPorts = [ 8443 ];`"
+  },
+  {
+   "item": "k8s",
+   "category": "infrastructure",
+   "pass": false,
+   "seconds": 77.6,
+   "completion_tokens": 2642,
+   "reasoning_chars": 10168,
+   "answer": "Replica"
+  },
+  {
+   "item": "arith",
+   "category": "non-coding",
+   "pass": true,
+   "seconds": 3.2,
+   "completion_tokens": 96,
+   "reasoning_chars": 248,
+   "answer": "215"
+  },
+  {
+   "item": "logic",
+   "category": "non-coding",
+   "pass": true,
+   "seconds": 2.45,
+   "completion_tokens": 69,
+   "reasoning_chars": 262,
+   "answer": "Cy"
+  },
+  {
+   "item": "geo",
+   "category": "non-coding",
+   "pass": true,
+   "seconds": 1.08,
+   "completion_tokens": 27,
+   "reasoning_chars": 102,
+   "answer": "Canberra"
+  }
+ ]
+}

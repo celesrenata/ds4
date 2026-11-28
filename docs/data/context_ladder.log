@@ -1,0 +1,9 @@
+T=64000 ctx=84096 rc=0 processing 64289 input ds4: prefill: 539.86 t/s, generation: 30.94 t/s = 77.46 GiB planned {"score": 5, "of": 5, "detail": {"CODENAME": true, "STRIDE": true, "BUDGET": true, "WINDOW": true, "PORT": true}}
+T=128000 ctx=164096 rc=0 processing 131770 input ds4: prefill: 576.83 t/s, generation: 33.33 t/s = 78.06 GiB planned {"score": 5, "of": 5, "detail": {"CODENAME": true, "STRIDE": true, "BUDGET": true, "WINDOW": true, "PORT": true}}
+T=256000 ctx=324096 rc=0 processing 259760 input ds4: prefill: 535.14 t/s, generation: 29.62 t/s = 79.25 GiB planned {"score": 5, "of": 5, "detail": {"CODENAME": true, "STRIDE": true, "BUDGET": true, "WINDOW": true, "PORT": true}}
+LADDER_DONE
+T=512000 ctx=644096 rc=0 processing 472390 input ds4: prefill: 637.25 t/s, generation: 29.18 t/s = 81.63 GiB planned {"score": 5, "of": 5, "detail": {"CODENAME": true, "STRIDE": true, "BUDGET": true, "WINDOW": true, "PORT": true}}
+T=1000000 ctx=1048576 rc=0 processing 861246 input ds4: prefill: 544.02 t/s, generation: 27.32 t/s = 84.64 GiB planned {"score": 5, "of": 5, "detail": {"CODENAME": true, "STRIDE": true, "BUDGET": true, "WINDOW": true, "PORT": true}}
+LADDER_DONE
+T=1195000 ctx=1048576 rc=0 processing 1027259 input ds4: prefill: 519.72 t/s, generation: 29.19 t/s = 84.64 GiB planned {"score": 5, "of": 5, "detail": {"CODENAME": true, "STRIDE": true, "BUDGET": true, "WINDOW": true, "PORT": true}}
+LADDER_DONE
