@@ -11111,3 +11111,13 @@ kernel void kernel_ds4_one_pair_swiglu_iq1_m_tggrid(
 #undef N_R0_IQ1_S
 #undef N_R0_IQ1_M
 #undef N_R0_IQ2_XS
+
+/* In-encoder buffer copy (ds4_gpu_tensor_copy for 4-byte aligned spans): avoids
+ * ending the compute encoder for a blit. */
+kernel void kernel_ds4_copy_u32(
+        device const uint *src [[buffer(0)]],
+        device uint *dst [[buffer(1)]],
+        constant uint &n [[buffer(2)]],
+        uint i [[thread_position_in_grid]]) {
+    if (i < n) dst[i] = src[i];
+}
