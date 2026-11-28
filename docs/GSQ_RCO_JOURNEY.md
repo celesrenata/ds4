@@ -236,3 +236,50 @@ Outcome of the outside-review list:
   - Verify costs about 21 ms per row against about 25 ms per plain token. The dense weights are already shared across rows; experts (union of routes), F32 HC mixers, Q8_0 rows and attention each grow almost linearly with rows.
   - Drafting costs about 8.8 ms per draft.
   - Even an ideal 2-row verify (1.2x a decode step) gives about 1.83 tokens per (30 + 8.8) ms, about 47 tok/s, against 39-42 plain. The ceiling is set by about one surviving draft per cycle plus the drafter's cost.
+## 2025-11-28 Phase 2: small-N verification, K2, speculation policy
+### A. Verify critical path (timeline of a DSpark run; verify batches separated from plain decode)
+- Cycle accounting on the 2.9K review prompt: 140 cycles for 256 tokens.
+  - 76 verify cycles commit 192 tokens in 4.82 s of verify plus 0.67 s of drafting: 35 tok/s inside verify cycles.
+  - 64 cycles run without a draft and commit 64 tokens in 1.67 s: 38 tok/s.
+  - Total 36.1 tok/s. The "63 ms for 2.5 tokens" figure excluded drafting (8.8 ms per draft) and the no-draft cycles.
+- Per verified row against per plain token (timeline ms, ratio):
+  - Q5_K 7.7 vs 14.4 (0.54); experts 6.7 vs 7.3 (0.92); attention 2.1 vs 2.2 (0.95).
+  - Copies, rounding and norms 3.4 vs 2.7 (1.27); F32/HC 3.0 vs 2.3 (1.34); Q8_0 1.9 vs 0.9 (2.10).
+  - The verify graph's glue cost more per row than decode's fused kernels.
+  - The single-row Q8_0 matvecs in verify batches belong to the drafter (`ds41_dspark_attention_output`), which shares the command buffer.
+### B. Verify graph
+- B1, batched HC (kept):
+  - Verify rows used a 3-6 threadgroup batched F32 matvec for the 24x20480 mixers (44-91 us per call).
+  - They now use the decode kernel `kernel_dsv41_hc_block_input_f32` with rows/pre_stride, bit-identical to one-token decode. HC per row 1.34x -> 0.65x of decode.
+  - DSpark 32.43 -> 33.32 tok/s. Gate: DSpark --quality == plain --quality.
+- Q5_K at 3 rows: q_b-sized outputs use the cooperative kernel (0.112 -> 0.089 ms per call), +0.5%. At 2 rows the f32 kernel stays fastest on every shape.
+- B2, multi-position attention: not built.
+  - Verify attention is already 0.95x per row and attention is about 6% of a token.
+  - Each row's compressed-KV selection comes from its own indexer pick, so shared reads would cover only the 128-row raw window.
+  - The earlier probe of the batched prefill attention for verify was slower (34-37 -> 32 tok/s).
+- B3, expert union: in place (active-expert compaction, one-token path).
+- B4, state: unchanged mechanism (per-row raw-window and pool snapshots, prefix commit). Every change in this phase passes DSpark --quality == plain --quality on the review prompt, which includes rejections at several depths.
+### C. K2 expert down projection
+- Cold, per layer (6 experts): K2 0.064-0.073 ms (IQ1_M about 238 GB/s, IQ2_XS about 300, IQ2_XXS about 253), K1 0.090-0.110 ms.
+- With the dot math stubbed (same loads) K2 takes 0.032-0.051 ms. At most about 1.2 ms per token is recoverable from its arithmetic.
+- Separate per-expert outputs already exist in the slot-parallel kernel (one simdgroup per expert, threadgroup reduction). The earlier row-count, lane-balance and 4-lane variants were neutral end to end.
+- Kept instead, overlap plan 2 (on by default):
+  - The memory-bound shared expert runs beside the ALU-bound router selection and routed K2: L0 logits; L1 router_one | fused shared gate/up/SwiGLU; L2 K1; L3 K2 | shared down.
+  - Bit-identical; plain decode 38.09 -> 38.50 (+1.1%, 6 pairs). `DS4_METAL_DISABLE_OVERLAP_SECTION=1`.
+### D. Speculation policy (confidence sweep and scheduler)
+
+| Prompt | Plain | conf 0.3 | 0.5 | 0.6 | 0.7 | 0.85 |
+|---|---|---|---|---|---|---|
+| Code review | 41.3 | 33.0 | 36.2 | 38.7 | 38.6 | 38.6 |
+| Code generation | 41.9 | 39.0 | 45.5 | 46.2 | 42.8 | 45.1 |
+| JSON tool calls | 41.8 | 51.0 | 51.5 | 52.3 | 52.6 | 49.9 |
+
+- Alternating A/B at the default 0.6, plain vs DSpark: generation 41.92 vs 46.65 (+11%), JSON 41.38 vs 51.67 (+25%), review 39.68 vs 38.02 (-4%).
+- Scheduler threshold (`DS4_DSPARK_SCHEDULER_MIN_AVG_MILLI` 1500-3000) and pause length (`DS4_DSPARK_SCHEDULER_SKIP` 2-24) did not beat the defaults on any prompt.
+- Floor with speculation almost fully paused: 38.75 vs 39.6 plain (about 2.3% DSpark-mode overhead). Prose cannot do better than that floor.
+- Defaults are unchanged. DSpark at confidence 0.6 is a net win for code generation and tool-call traffic and about 3-4% slower on prose.
+### E. Gates
+- Tests: test_engram, test_deepseek41_gguf, test_metal_coder_experts (including mixed routing) pass.
+- Coder greedy output identical to the previous commit on both test prompts.
+- V4.1 Q2 (IQ2_XXS/Q2_K, SSD streaming) output byte-identical between deployed 392b0be and this branch.
+- Context: 5/5 retrieval at 29.5K (prefill 728, decode 39.8 tok/s) and 131.8K (prefill 732, decode 38.4).
