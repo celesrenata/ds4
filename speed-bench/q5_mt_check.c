@@ -25,18 +25,19 @@ int main(int argc, char **argv) {
     ds4_gpu_tensor_write(xt, 0, x, (uint64_t)nt * in * 4);
     ds4_gpu_begin_commands(); ds4_gpu_matmul_quant_tensor(yt, w, map, 0, 13, in, out, xt, nt); ds4_gpu_end_commands();
     ds4_gpu_tensor_read(yt, 0, y, (uint64_t)nt * out * 4);
-    uint64_t mism = 0; double maxrel = 0;
+    uint64_t mism = 0; double maxrel = 0, se = 0, sr = 0;
     for (uint32_t t = 0; t < nt; t++) {
         ds4_gpu_tensor_write(x1, 0, x + (uint64_t)t * in, (uint64_t)in * 4);
         ds4_gpu_begin_commands(); ds4_gpu_matmul_quant_tensor(y1t, w, map, 0, 13, in, out, x1, 1); ds4_gpu_end_commands();
         ds4_gpu_tensor_read(y1t, 0, y1, (uint64_t)out * 4);
         for (uint32_t r = 0; r < out; r++) { const float a = y1[r], b = y[(uint64_t)t * out + r]; if (memcmp(&a, &b, 4)) mism++;
-            const double d = fabs((double)a - b) / (fabs((double)a) + 1e-3); if (d > maxrel) maxrel = d; }
+            const double d = fabs((double)a - b) / (fabs((double)a) + 1e-3); if (d > maxrel) maxrel = d;
+            se += ((double)a - b) * ((double)a - b); sr += (double)a * a; }
     }
     double t0; const int it = 300;
     ds4_gpu_begin_commands(); t0 = now_ms(); for (int k = 0; k < it; k++) ds4_gpu_matmul_quant_tensor(yt, w, map, 0, 13, in, out, xt, nt); ds4_gpu_end_commands();
     const double ms = (now_ms() - t0) / it;
-    printf("in %u out %u ntok %u: maxrel %.2e mismatches %llu of %llu, %.3f ms (%.0f GB/s weights)\n", in, out, nt,
-           maxrel, (unsigned long long)mism, (unsigned long long)nt * out, ms, bytes / ms / 1e6);
+    printf("in %u out %u ntok %u: relrms %.2e maxrel %.2e mismatches %llu of %llu, %.3f ms (%.0f GB/s weights)\n", in, out, nt,
+           sqrt(se / (sr + 1e-30)), maxrel, (unsigned long long)mism, (unsigned long long)nt * out, ms, bytes / ms / 1e6);
     return mism != 0;
 }

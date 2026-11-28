@@ -22369,6 +22369,37 @@ static int ds4_gpu_matmul_quant_impl_tensor(
             }
         }
 
+        /* Experiment: DS4_Q5_MT_NAX=8|16|32 sends 2..8-row Q5_K to the TensorOps tile kernel. */
+        /* Default: wide outputs (q_b, vocabulary head) from 4 rows, where the
+         * 64-row tiles fill the GPU; half-precision weights, so off under --quality.
+         * DS4_Q5_MT_NAX=0 disables, =8|16|32 forces every 2..8-row shape. */
+        static int q5_nax_nr1 = -1;
+        if (q5_nax_nr1 < 0) { const char *e = getenv("DS4_Q5_MT_NAX"); q5_nax_nr1 = e ? atoi(e) : -2; }
+        const bool q5_nax_auto = q5_nax_nr1 == -2 && !g_quality_mode && out_dim >= 16384u && n_tok >= 4u;
+        if (weight_type == DS4_METAL_TENSOR_Q5_K && n_tok >= 2u && n_tok <= 8u && (q5_nax_nr1 > 0 || q5_nax_auto) &&
+            ds4_gpu_mpp_available() && (in_dim % 64u) == 0 && (out_dim % 64u) == 0) {
+            char nname[64];
+            snprintf(nname, sizeof(nname), "kernel_mul_mm_q5_K_f32_nax_direct_rhs%s",
+                     q5_nax_auto || q5_nax_nr1 == 8 ? "_n8" : q5_nax_nr1 == 16 ? "_n16" : "");
+            id<MTLComputePipelineState> pipeline = ds4_gpu_get_mul_mm_pipeline(nname, false, false);
+            if (pipeline) {
+                ds4_gpu_mul_mm_args args = ds4_gpu_make_mm_args(in_dim, out_dim, n_tok, row_bytes);
+                id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+                [enc setComputePipelineState:pipeline];
+                [enc setBytes:&args length:sizeof(args) atIndex:0];
+                [enc setBuffer:wbuf offset:(NSUInteger)inner_offset atIndex:1];
+                [enc setBuffer:xbuf offset:ds4_gpu_tensor_offset(x) atIndex:2];
+                [enc setBuffer:outbuf offset:ds4_gpu_tensor_offset(out) atIndex:3];
+                [enc setThreadgroupMemoryLength:2u * 64u * 32u * sizeof(uint16_t) atIndex:0];
+                const NSUInteger nr1 = q5_nax_auto ? 8u : (NSUInteger)q5_nax_nr1;
+                [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n_tok + nr1 - 1u) / nr1,
+                                                      (NSUInteger)out_dim / 64u, 1)
+                     threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                ds4_gpu_end_compute_encoder(cb, enc);
+                if (!ds4_gpu_finish_command_buffer(cb, owned, "Q5_K small-batch TensorOps")) return 0;
+                return 1;
+            }
+        }
         if (weight_type == DS4_METAL_TENSOR_Q5_K && n_tok >= 2u && n_tok <= 8u && (in_dim % 256u) == 0 &&
             getenv("DS4_METAL_DISABLE_Q5_MT") == NULL) {
             id<MTLComputePipelineState> pipeline = ds4_gpu_get_pipeline(

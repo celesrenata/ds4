@@ -3885,6 +3885,9 @@ template [[host_name("kernel_mul_mm_q4_K_f32_nax_direct_rhs")]] kernel mul_mm_mp
 template [[host_name("kernel_mul_mm_q4_K_f32_nax_direct_rhs_n64")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<64, half, half4x4, ds4_dense_block_q4_K, 16, dequantize_dense_q4_K, float, float4x4, float>;
 template [[host_name("kernel_mul_mm_q4_K_f32_nax_direct_rhs_n128")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<128, half, half4x4, ds4_dense_block_q4_K, 16, dequantize_dense_q4_K, float, float4x4, float>;
 template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<32, half, half4x4, ds4_dense_block_q5_K, 16, dequantize_dense_q5_K, float, float4x4, float>;
+/* Small token tiles for 2..16-row verify batches (DSpark); partial tiles rely on the tensor extents. */
+template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs_n8")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<8, half, half4x4, ds4_dense_block_q5_K, 16, dequantize_dense_q5_K, float, float4x4, float>;
+template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs_n16")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<16, half, half4x4, ds4_dense_block_q5_K, 16, dequantize_dense_q5_K, float, float4x4, float>;
 template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs_n64")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<64, half, half4x4, ds4_dense_block_q5_K, 16, dequantize_dense_q5_K, float, float4x4, float>;
 template [[host_name("kernel_mul_mm_q5_K_f32_nax_direct_rhs_n128")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<128, half, half4x4, ds4_dense_block_q5_K, 16, dequantize_dense_q5_K, float, float4x4, float>;
 template [[host_name("kernel_mul_mm_q6_K_f32_nax_direct_rhs")]] kernel mul_mm_mpp_direct_rhs_t kernel_mul_mm_mpp_direct_rhs<32, half, half4x4, ds4_dense_block_q6_K, 16, dequantize_dense_q6_K, float, float4x4, float>;
