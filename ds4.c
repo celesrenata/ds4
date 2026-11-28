@@ -77599,9 +77599,18 @@ bool ds4_engine_glm_layer_payload_bytes(ds4_engine *e,
 #endif
 }
 
+/* Persisted in KV-cache headers: the GSQ-RCO Coder gets its own id so its
+ * caches never restore into the 384-expert V4.1 checkpoints or vice versa. */
+enum { DS4_MODEL_ID_FLASH41_GSQ_RCO_CODER = 7 };
 int ds4_engine_model_id(ds4_engine *e) {
     (void)e;
+    if (DS4_MODEL_VARIANT == DS4_VARIANT_FLASH41 && g_ds4_gsq_rco_coder)
+        return DS4_MODEL_ID_FLASH41_GSQ_RCO_CODER;
     return (int)DS4_MODEL_VARIANT;
+}
+bool ds4_engine_is_gsq_rco_coder(ds4_engine *e) {
+    (void)e;
+    return DS4_MODEL_VARIANT == DS4_VARIANT_FLASH41 && g_ds4_gsq_rco_coder;
 }
 
 bool ds4_engine_is_glm53(ds4_engine *e) {
