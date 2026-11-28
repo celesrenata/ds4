@@ -44246,6 +44246,52 @@ static bool ds41_moe_partial(ds41_gpu_graph *g, const ds4_model *m,
         }
         ds4_gpu_begin_commands();
     }
+    /* DS4_V41_ROUTE_REPLAY=FILE (a DS4_V41_ROUTE_LOG file): overwrite each decode
+     * layer's selected expert ids, in log order, with a GPU copy after the router.
+     * Diagnostic: fixes the expert workload so A/B runs and skip ablations
+     * measure the same weight traffic. Output is not meaningful. */
+    static ds4_gpu_tensor *replay_ids;
+    static uint32_t *replay_layer;
+    static uint32_t replay_n, replay_cur;
+    static int replay_on = -1;
+    if (replay_on < 0) {
+        replay_on = 0;
+        const char *p = getenv("DS4_V41_ROUTE_REPLAY");
+        FILE *f = p ? fopen(p, "r") : NULL;
+        if (f) {
+            uint32_t cap = 1u << 16;
+            int32_t *ids = calloc((size_t)cap * 8u, sizeof(int32_t));
+            replay_layer = calloc(cap, sizeof(uint32_t));
+            char line[256];
+            while (ids && replay_layer && replay_n < cap && fgets(line, sizeof(line), f)) {
+                unsigned lay; int e[6];
+                if (sscanf(line, "%u %d %d %d %d %d %d", &lay, &e[0], &e[1], &e[2], &e[3], &e[4], &e[5]) != 7) continue;
+                replay_layer[replay_n] = lay;
+                for (int k = 0; k < 6; k++) ids[(size_t)replay_n * 8u + (size_t)k] = e[k];
+                replay_n++;
+            }
+            fclose(f);
+            if (replay_n && DS4_N_EXPERT_USED == 6) {
+                replay_ids = ds4_gpu_tensor_alloc((uint64_t)replay_n * 8u * sizeof(int32_t));
+                replay_on = replay_ids && ds4_gpu_tensor_write(replay_ids, 0, ids, (uint64_t)replay_n * 8u * sizeof(int32_t));
+            }
+            free(ids);
+            fprintf(stderr, "ds4: DIAGNOSTIC route replay %s: %u layer entries%s\n", p, replay_n,
+                    replay_on ? "" : " (disabled)");
+        }
+    }
+    if (replay_on > 0 && replay_cur < replay_n) {
+        if (replay_layer[replay_cur] != il) {
+            fprintf(stderr, "ds4: route replay out of step (entry %u layer %u, decode layer %u); stopped\n",
+                    replay_cur, replay_layer[replay_cur], il);
+            replay_on = 0;
+        } else if (!ds4_gpu_tensor_copy(g->selected, 0, replay_ids, (uint64_t)replay_cur * 8u * sizeof(int32_t),
+                                        DS4_N_EXPERT_USED * sizeof(int32_t))) {
+            return false;
+        } else {
+            replay_cur++;
+        }
+    }
     uint32_t n_used = DS4_N_EXPERT_USED;
 #ifndef __APPLE__
     if (g->tp_world == 2) {

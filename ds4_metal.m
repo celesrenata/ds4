@@ -10454,6 +10454,30 @@ int ds4_gpu_tensor_copy(ds4_gpu_tensor *dst, uint64_t dst_offset,
     if (src_offset > s.bytes || bytes > s.bytes - src_offset) return 0;
     if (bytes == 0) return 1;
     if (!g_batch_cb) return 0;
+    /* Aligned spans: a compute copy inside the current encoder instead of a
+     * blit, which has to end the compute encoder. */
+    static int compute_copy = -1;
+    if (compute_copy < 0) compute_copy = getenv("DS4_METAL_BLIT_TENSOR_COPY") == NULL;
+    const uint64_t so = s.offset + src_offset, dof = d.offset + dst_offset;
+    if (compute_copy && (bytes % 4u) == 0 && (so % 4u) == 0 && (dof % 4u) == 0 && bytes / 4u <= UINT32_MAX &&
+        !(s.buffer == d.buffer && so < dof + bytes && dof < so + bytes)) {
+        static id<MTLComputePipelineState> copy_ps;
+        if (!copy_ps) copy_ps = ds4_gpu_get_pipeline("kernel_ds4_copy_u32");
+        if (copy_ps) {
+            @autoreleasepool {
+                const uint32_t n = (uint32_t)(bytes / 4u);
+                id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(g_batch_cb);
+                if (!enc) return 0;
+                [enc setComputePipelineState:copy_ps];
+                [enc setBuffer:s.buffer offset:(NSUInteger)so atIndex:0];
+                [enc setBuffer:d.buffer offset:(NSUInteger)dof atIndex:1];
+                [enc setBytes:&n length:sizeof(n) atIndex:2];
+                [enc dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(n < 256u ? n : 256u, 1, 1)];
+                ds4_gpu_end_compute_encoder(g_batch_cb, enc);
+            }
+            return 1;
+        }
+    }
 
     /* C inference callers have no surrounding autorelease pool. In particular,
      * validation-layer blit bookkeeping otherwise accumulates across tokens. */
