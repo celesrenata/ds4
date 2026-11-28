@@ -44085,6 +44085,48 @@ static bool ds41_moe_partial(ds41_gpu_graph *g, const ds4_model *m,
         ds4_gpu_section_begin()) {
         ds4_gpu_tensor *router_w16 = ds41_router_bf16(m, l, il);
         g->shared_mid_rounded = false;
+        static int plan = -1;
+        if (plan < 0) { const char *e = getenv("DS4_V41_OVERLAP_PLAN"); plan = e ? atoi(e) : 2; }
+        if (plan == 2) {
+            /* Plan 2: the memory-bound shared expert beside the ALU-bound router selection and
+             * routed down projection. L0 logits; L1 router_one | fused shared gate/up/SwiGLU;
+             * L2 routed K1; L3 routed K2 | shared down (after_moe then skips it). Bit-identical. */
+            bool ok = router_w16 ?
+                ds4_gpu_matmul_bf16_weights_tensor(g->route_logits, router_w16, l->ffn_gate_inp->dim[0],
+                                                   l->ffn_gate_inp->dim[1], g->norm) != 0 :
+                ds41_matmul(g->route_logits, m, l->ffn_gate_inp, g->norm, false);
+            if (ok) {
+                const bool one = !ds41_router_one_off() &&
+                    ds4_gpu_dsv41_router_one(g->selected, g->route_weights, g->route_probs, g->route_logits,
+                        m->map, m->size, bias->abs_offset, DS4_N_EXPERT, DS4_N_EXPERT_USED,
+                        DS4_EXPERT_WEIGHT_SCALE);
+                ok = one || ds4_gpu_router_select_tensor(g->selected, g->route_weights, g->route_probs,
+                    m->map, m->size, bias->abs_offset, 0, 0, token,
+                    DS4_N_EXPERT, DS4_N_EXPERT_USED, DS4_EXPERT_WEIGHT_SCALE, 0, 0, true, false,
+                    g->route_logits);
+            }
+            if (ok) {
+                ds4_gpu_section_overlap_next();
+                if (ds4_gpu_dsv41_shared_swiglu_q5_K(g->shared_mid, m->map, m->size, l->ffn_gate_shexp->abs_offset,
+                        l->ffn_up_shexp->abs_offset, DS4_N_EMBD, DS4_N_FF_EXP, g->norm, DS4_SWIGLU_CLAMP_EXP))
+                    g->shared_mid_rounded = true;
+                else
+                    ok = ds41_matmul(g->shared_gate, m, l->ffn_gate_shexp, g->norm, true) &&
+                         ds41_matmul(g->shared_up, m, l->ffn_up_shexp, g->norm, true) &&
+                         ds41_shared_swiglu_round(g);
+            }
+            if (ok) ok = ds4_gpu_routed_moe_one_tensor(routed, g->gate, g->up, g->mid, g->experts,
+                m->map, m->size, l->ffn_gate_exps->abs_offset, l->ffn_up_exps->abs_offset,
+                l->ffn_down_exps->abs_offset, l->ffn_gate_exps->type, l->ffn_down_exps->type,
+                gate_row * DS4_N_FF_EXP, gate_row, down_row * DS4_N_EMBD, down_row,
+                DS4_N_EMBD, DS4_N_FF_EXP, DS4_N_EMBD, g->selected, g->route_weights,
+                DS4_N_EXPERT, DS4_N_EXPERT_USED, DS4_SWIGLU_CLAMP_EXP, g->norm, NULL, il,
+                !g->streaming);
+            if (ok) { ds4_gpu_section_overlap_next(); ok = ds41_shared_down(g, m, l); }
+            if (ok) g->shared_done = true;
+            ds4_gpu_section_end();
+            return ok;
+        }
         bool ok = router_w16 ?
             ds4_gpu_matmul_bf16_weights_tensor(g->route_logits, router_w16, l->ffn_gate_inp->dim[0],
                                                l->ffn_gate_inp->dim[1], g->norm) != 0 :
@@ -44218,6 +44260,7 @@ static bool ds41_moe_partial(ds41_gpu_graph *g, const ds4_model *m,
               l->ffn_gate_shexp->abs_offset + shared_lane, l->ffn_up_shexp->abs_offset + shared_lane,
               DS4_N_EMBD, shared_dim, g->norm, DS4_SWIGLU_CLAMP_EXP, 1u)) ||
          (!shared_split && l->ffn_gate_shexp->type == DS4_TENSOR_Q5_K && l->ffn_up_shexp->type == DS4_TENSOR_Q5_K &&
+          getenv("DS4_METAL_V41_Q5_SHARED_FUSE") &&   /* opt-in on the serial path: neutral */
           ds4_gpu_dsv41_shared_swiglu_q5_K(g->shared_mid, m->map, m->size, l->ffn_gate_shexp->abs_offset,
               l->ffn_up_shexp->abs_offset, DS4_N_EMBD, DS4_N_FF_EXP, g->norm, DS4_SWIGLU_CLAMP_EXP)));
     if (shared_here && !shared_queued &&
