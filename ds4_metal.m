@@ -56331,3 +56331,37 @@ int ds4_gpu_matmul_quant_bf16_tensor(
     g_q5_round_bf16_done = 0;
     return ok;
 }
+
+/* V4.1 Coder single-token shared expert on Q5_K weights: gate, up, their bf16
+ * rounding, SwiGLU and the mid bf16 rounding in one dispatch. Returns 0 when
+ * not applicable (caller uses the separate path). */
+int ds4_gpu_dsv41_shared_swiglu_q5_K(ds4_gpu_tensor *mid, const void *model_map, uint64_t model_size,
+                                     uint64_t gate_offset, uint64_t up_offset, uint32_t in_dim,
+                                     uint32_t out_dim, const ds4_gpu_tensor *x, float clamp) {
+    if (!mid || !x || (in_dim % 256u) || !getenv("DS4_METAL_V41_Q5_SHARED_FUSE")) return 0;   /* opt-in: neutral end to end (shared expert already overlaps the routed experts) */
+    if (!g_initialized && !ds4_gpu_init()) return 0;
+    if (ds4_gpu_tensor_bytes(mid) < (uint64_t)out_dim * 4u || ds4_gpu_tensor_bytes(x) < (uint64_t)in_dim * 4u) return 0;
+    @autoreleasepool {
+        id<MTLComputePipelineState> ps = ds4_gpu_get_pipeline("kernel_ds4_q5_K_pair_swiglu_bf16_r2");
+        if (!ps) return 0;
+        const uint64_t row_bytes = (uint64_t)(in_dim / 256u) * 176u;
+        uint64_t gi = 0, ui = 0;
+        id<MTLBuffer> gbuf = ds4_gpu_wrap_model_range(model_map, model_size, gate_offset, (uint64_t)out_dim * row_bytes, &gi);
+        id<MTLBuffer> ubuf = ds4_gpu_wrap_model_range(model_map, model_size, up_offset, (uint64_t)out_dim * row_bytes, &ui);
+        if (!gbuf || !ubuf) return 0;
+        struct { uint32_t in_dim, out_dim; uint64_t row_bytes; float limit; } a = {in_dim, out_dim, row_bytes, clamp};
+        int owned = 0;
+        id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
+        if (!cb) return 0;
+        id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+        [enc setComputePipelineState:ps];
+        [enc setBytes:&a length:sizeof(a) atIndex:0];
+        [enc setBuffer:gbuf offset:(NSUInteger)gi atIndex:1];
+        [enc setBuffer:ubuf offset:(NSUInteger)ui atIndex:2];
+        [enc setBuffer:ds4_gpu_tensor_buffer(x) offset:ds4_gpu_tensor_offset(x) atIndex:3];
+        [enc setBuffer:ds4_gpu_tensor_buffer(mid) offset:ds4_gpu_tensor_offset(mid) atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake((out_dim + 3u) / 4u, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 2, 1)];
+        ds4_gpu_end_compute_encoder(cb, enc);
+        return ds4_gpu_finish_command_buffer(cb, owned, "V4.1 Q5_K shared SwiGLU") ? 1 : 0;
+    }
+}
