@@ -134,7 +134,25 @@ static void check_model_layout(const char *path) {
     puts("V4.1 complete model layout: PASS");
 }
 
+/* ggml block geometry (ggml-common.h): values per block and bytes per block. */
+static void test_block_geometry(void) {
+    static const struct { uint32_t type, elems, bytes; } g[] = {
+        {0, 1, 4}, {1, 1, 2}, {8, 32, 34}, {9, 32, 36}, {10, 256, 84}, {13, 256, 176},
+        {14, 256, 210}, {16, 256, 66}, {17, 256, 74}, {19, 256, 50}, {20, 32, 18},
+        {22, 256, 82}, {29, 256, 56}, {30, 1, 2}, {39, 32, 17},
+    };
+    for (size_t i = 0; i < sizeof(g) / sizeof(g[0]); i++) {
+        const gguf_type_info *info = tensor_type(g[i].type);
+        assert(info && info->block_elems == g[i].elems && info->block_bytes == g[i].bytes);
+    }
+    uint64_t bytes = 0;
+    /* Coder Engram table: 256 x 768022850 IQ4_NL = 110595290400 bytes. */
+    assert(tensor_nbytes(20, UINT64_C(256) * 768022850u, &bytes) && bytes == UINT64_C(110595290400));
+    /* Coder routed IQ1_M experts [5120, 2304, 192]. */
+    assert(tensor_nbytes(29, UINT64_C(5120) * 2304u * 192u, &bytes) && bytes == UINT64_C(495452160));
+}
 int main(int argc, char **argv) {
+    test_block_geometry();
     if (argc == 2) {
         check_model_layout(argv[1]);
         return 0;

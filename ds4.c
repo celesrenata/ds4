@@ -2951,7 +2951,7 @@ static const gguf_type_info gguf_types[] = {
     [6]  = {"q5_0",    32,  22},
     [7]  = {"q5_1",    32,  24},
     [8]  = {"q8_0",    32,  34},
-    [9]  = {"q8_1",    32,  40},
+    [9]  = {"q8_1",    32,  36},  /* ggml block_q8_1: half2 ds + 32 int8 */
     [10] = {"q2_k",   256,  84},
     [11] = {"q3_k",   256, 110},
     [12] = {"q4_k",   256, 144},
@@ -2962,7 +2962,7 @@ static const gguf_type_info gguf_types[] = {
     [17] = {"iq2_xs", 256,  74},
     [18] = {"iq3_xxs",256,  98},
     [19] = {"iq1_s",  256,  50},
-    [20] = {"iq4_nl", 256,  50},
+    [20] = {"iq4_nl",  32,  18},  /* ggml block_iq4_nl: half d + 16 nibble bytes */
     [21] = {"iq3_s",  256, 110},
     [22] = {"iq2_s",  256,  82},
     [23] = {"iq4_xs", 256, 136},
@@ -8592,6 +8592,7 @@ static void weights_bind_layer(ds4_layer_weights *l, const ds4_model *m, uint32_
 
     if (il < DS4_N_HASH_LAYER) {
         l->ffn_gate_tid2eid = required_tensorf(m, "blk.%u.ffn_gate_tid2eid.weight", il);
+#ifndef DS4_NO_GPU
         if (l->ffn_gate_tid2eid->type == DS4_TENSOR_I32 &&
             l->ffn_gate_tid2eid->ndim == 2) {
             ds4_gpu_pf_register_hash_router(
@@ -8600,7 +8601,10 @@ static void weights_bind_layer(ds4_layer_weights *l, const ds4_model *m, uint32_
                     (uint32_t)l->ffn_gate_tid2eid->dim[1],
                     (uint32_t)l->ffn_gate_tid2eid->dim[0]);
         }
-    } else if (l->ffn_gate_inp->type == DS4_TENSOR_F16 &&
+#endif
+    }
+#ifndef DS4_NO_GPU
+    else if (l->ffn_gate_inp->type == DS4_TENSOR_F16 &&
                l->ffn_gate_inp->ndim == 2 &&
                (!l->ffn_exp_probs_b ||
                 l->ffn_exp_probs_b->type == DS4_TENSOR_F32)) {
@@ -8615,6 +8619,7 @@ static void weights_bind_layer(ds4_layer_weights *l, const ds4_model *m, uint32_
                 (uint32_t)l->ffn_gate_inp->dim[0],
                 (uint32_t)l->ffn_gate_inp->dim[1]);
     }
+#endif
 }
 
 /* Bind tensor names once into the fixed DS4 layer layout.  This is the point
