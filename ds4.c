@@ -43072,11 +43072,11 @@ static bool ds41_matmul_batch(ds4_gpu_tensor *out, const ds4_model *m,
     } else if (count == 1 && round && weight->type == DS4_TENSOR_Q8_0) {
         return ds4_gpu_matmul_q8_0_bf16_tensor(out, m->map, m->size, weight->abs_offset,
                                                width, outputs, in, 1) != 0;
-    } else if (count == 1 && round && weight->type == DS4_TENSOR_Q5_K) {
+    } else if (count <= 8 && round && weight->type == DS4_TENSOR_Q5_K) {
         int rounded = 0;
         return ds4_gpu_matmul_quant_bf16_tensor(out, m->map, m->size, weight->abs_offset, weight->type,
-                                                width, outputs, in, 1, &rounded) != 0 &&
-               (rounded || ds4_gpu_dsv41_quantize(out, outputs, 1, DS4_V41_BF16));
+                                                width, outputs, in, count, &rounded) != 0 &&
+               (rounded || ds4_gpu_dsv41_quantize(out, outputs, count, DS4_V41_BF16));
     } else {
         ok = metal_graph_matmul_plain_tensor(out, m, weight, width, outputs, in, count);
     }
