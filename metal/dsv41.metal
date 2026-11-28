@@ -923,3 +923,17 @@ kernel void kernel_dsv41_flash_attn_vec_reduce_heads(
                                         (short)FC_flash_attn_ext_vec_reduce_NWG,
                                         (short)FC_flash_attn_ext_vec_reduce_DV);
 }
+/* [rows][groups][width] <-> [groups][rows][width] (inverse = 1), float4 lanes.
+ * Lets grouped projections run as one batched matmul per group (Coder Q5_K). */
+kernel void kernel_dsv41_group_permute(
+        constant uint4 &args, /* rows, groups, width, inverse */
+        device const float4 *src,
+        device float4 *dst,
+        uint3 gid [[thread_position_in_grid]]) {
+    const uint w4 = args.z / 4u;
+    if (gid.x >= w4 || gid.y >= args.x || gid.z >= args.y) return;
+    const ulong rg = ((ulong)gid.y * args.y + gid.z) * w4 + gid.x;
+    const ulong gr = ((ulong)gid.z * args.x + gid.y) * w4 + gid.x;
+    if (args.w) dst[rg] = src[gr];
+    else dst[gr] = src[rg];
+}
