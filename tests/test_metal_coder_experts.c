@@ -1,0 +1,134 @@
+/* GSQ-RCO Coder routed experts on Metal against a float64 reference.
+ *
+ * The fixture (tests/coder_expert_fixture.py) holds six real experts per case
+ * copied from the checkpoint, covering IQ1_M, IQ2_XS and IQ2_XXS for both
+ * gate/up and down, plus the expected output computed with llama.cpp gguf-py
+ * dequantizers. Experts sit at their real ids (0..191) inside a 192-expert
+ * buffer, so the expert-count boundary is exercised. Both the single-token
+ * decode path and the batched prefill path are checked.
+ *
+ * Usage: test_metal_coder_experts FIXTURE
+ */
+#define _DARWIN_C_SOURCE
+#include "ds4_gpu.h"
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+enum { D = 5120, H = 2304, SEL = 6, E = 192 };
+static const float CLAMP = 10.0f;
+
+static void *read_exact(FILE *f, size_t n) {
+    void *p = malloc(n);
+    if (!p || fread(p, 1, n, f) != n) { fprintf(stderr, "fixture truncated\n"); exit(2); }
+    return p;
+}
+
+/* Max |a-b| relative to the reference output's RMS: a scale-free bound that
+ * tolerates f32 accumulation order but not a wrong scale, sign or codebook. */
+static double rel_err(const float *got, const float *want, size_t n) {
+    double rms = 0, worst = 0;
+    for (size_t i = 0; i < n; i++) rms += (double)want[i] * want[i];
+    rms = sqrt(rms / n);
+    for (size_t i = 0; i < n; i++) {
+        if (!isfinite(got[i])) return INFINITY;
+        const double e = fabs((double)got[i] - want[i]);
+        if (e > worst) worst = e;
+    }
+    return worst / rms;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) { fprintf(stderr, "usage: %s FIXTURE\n", argv[0]); return 2; }
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) { perror(argv[1]); return 2; }
+    char magic[8];
+    uint32_t ncase;
+    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, "DS4CEXP2", 8) || fread(&ncase, 4, 1, f) != 1) {
+        fprintf(stderr, "bad fixture\n");
+        return 2;
+    }
+    /* f32 paths measure ~1e-6; the prefill MMA path stages weights and mid in
+     * half precision (as llama.cpp's mul_mm does) and measures ~3e-3. */
+    const double tol = 2e-5, tol_half = 1e-2;
+    int failures = 0;
+    for (uint32_t c = 0; c < ncase; c++) {
+        struct { uint32_t gt, dt, layer, tokens; uint64_t gbytes, dbytes; } __attribute__((packed)) h;
+        int32_t slots[SEL];
+        if (fread(&h, sizeof(h), 1, f) != 1 || fread(slots, sizeof(slots), 1, f) != 1) return 2;
+        const uint32_t T = h.tokens;
+        const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+        const uint64_t gsz = (uint64_t)E * h.gbytes, dsz = (uint64_t)E * h.dbytes;
+        const uint64_t up_off = (gsz + page - 1) / page * page;
+        const uint64_t down_off = up_off + (gsz + page - 1) / page * page;
+        const uint64_t total = down_off + (dsz + page - 1) / page * page;
+        uint8_t *model = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (model == MAP_FAILED) { perror("mmap"); return 2; }
+        for (int part = 0; part < 3; part++) {
+            const uint64_t base = part == 0 ? 0 : part == 1 ? up_off : down_off;
+            const uint64_t stride = part == 2 ? h.dbytes : h.gbytes;
+            for (int k = 0; k < SEL; k++) {
+                void *src = read_exact(f, stride);
+                memcpy(model + base + (uint64_t)slots[k] * stride, src, stride);
+                free(src);
+            }
+        }
+        float *x = read_exact(f, sizeof(float) * T * D);
+        int32_t *ids = read_exact(f, sizeof(int32_t) * T * SEL);
+        float *w = read_exact(f, sizeof(float) * T * SEL);
+        float *want = read_exact(f, sizeof(float) * T * D);
+        const uint64_t grow = h.gbytes / H, drow = h.dbytes / D;
+        bool ok = ds4_gpu_init() && ds4_gpu_set_model_map(model, total);
+        ds4_gpu_tensor *xt = ds4_gpu_tensor_alloc(sizeof(float) * T * D);
+        ds4_gpu_tensor *it = ds4_gpu_tensor_alloc(sizeof(int32_t) * T * SEL);
+        ds4_gpu_tensor *wt = ds4_gpu_tensor_alloc(sizeof(float) * T * SEL);
+        ds4_gpu_tensor *gate = ds4_gpu_tensor_alloc(sizeof(float) * T * SEL * H);
+        ds4_gpu_tensor *up = ds4_gpu_tensor_alloc(sizeof(float) * T * SEL * H);
+        ds4_gpu_tensor *mid = ds4_gpu_tensor_alloc(sizeof(float) * T * SEL * H);
+        ds4_gpu_tensor *down = ds4_gpu_tensor_alloc(sizeof(float) * T * SEL * D);
+        ds4_gpu_tensor *out = ds4_gpu_tensor_alloc(sizeof(float) * T * D);
+        ok = ok && xt && it && wt && gate && up && mid && down && out &&
+             ds4_gpu_tensor_write(xt, 0, x, sizeof(float) * T * D) &&
+             ds4_gpu_tensor_write(it, 0, ids, sizeof(int32_t) * T * SEL) &&
+             ds4_gpu_tensor_write(wt, 0, w, sizeof(float) * T * SEL);
+        float *got = calloc((size_t)T * D, sizeof(float));
+        /* Decode: one token at a time. */
+        for (uint32_t t = 0; ok && t < T; t++) {
+            ds4_gpu_tensor *xr = ds4_gpu_tensor_view(xt, (uint64_t)t * D * 4, (uint64_t)D * 4);
+            ds4_gpu_tensor *ir = ds4_gpu_tensor_view(it, (uint64_t)t * SEL * 4, SEL * 4);
+            ds4_gpu_tensor *wr = ds4_gpu_tensor_view(wt, (uint64_t)t * SEL * 4, SEL * 4);
+            ok = xr && ir && wr && ds4_gpu_tensor_fill_f32(out, NAN, D) &&
+                 ds4_gpu_routed_moe_one_tensor(out, gate, up, mid, down, model, total, 0, up_off, down_off,
+                     h.gt, h.dt, h.gbytes, grow, h.dbytes, drow, D, H, D, ir, wr, E, SEL, CLAMP,
+                     xr, NULL, 0, true) &&
+                 ds4_gpu_tensor_read(out, 0, got + (size_t)t * D, (uint64_t)D * 4);
+            ds4_gpu_tensor_free(xr); ds4_gpu_tensor_free(ir); ds4_gpu_tensor_free(wr);
+        }
+        const double e1 = ok ? rel_err(got, want, (size_t)T * D) : INFINITY;
+        /* Prefill: all tokens in one batched dispatch. */
+        bool half_mid = false;
+        ok = ok && ds4_gpu_tensor_fill_f32(out, NAN, T * D) &&
+             ds4_gpu_routed_moe_batch_tensor(out, gate, up, mid, down, model, total, 0, up_off, down_off,
+                 h.gt, h.dt, h.gbytes, grow, h.dbytes, drow, D, H, D, it, wt, E, SEL, CLAMP,
+                 xt, 0, T, &half_mid, true) &&
+             ds4_gpu_tensor_read(out, 0, got, sizeof(float) * T * D);
+        const double e2 = ok ? rel_err(got, want, (size_t)T * D) : INFINITY;
+        const bool pass = ok && e1 <= tol && e2 <= (half_mid ? tol_half : tol);
+        printf("case %u T=%2u layer %2u gate=%u down=%u decode_err=%.3g batch_err=%.3g half_mid=%d %s\n",
+               c, T, h.layer, h.gt, h.dt, e1, e2, (int)half_mid, pass ? "PASS" : "FAIL");
+        failures += !pass;
+        ds4_gpu_tensor_free(xt); ds4_gpu_tensor_free(it); ds4_gpu_tensor_free(wt);
+        ds4_gpu_tensor_free(gate); ds4_gpu_tensor_free(up); ds4_gpu_tensor_free(mid);
+        ds4_gpu_tensor_free(down); ds4_gpu_tensor_free(out);
+        free(x); free(ids); free(w); free(want); free(got);
+        munmap(model, total);
+    }
+    fclose(f);
+    printf("GSQ-RCO Coder routed experts: %s\n", failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}
