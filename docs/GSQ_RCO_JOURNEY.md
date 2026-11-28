@@ -283,3 +283,47 @@ Outcome of the outside-review list:
 - Coder greedy output identical to the previous commit on both test prompts.
 - V4.1 Q2 (IQ2_XXS/Q2_K, SSD streaming) output byte-identical between deployed 392b0be and this branch.
 - Context: 5/5 retrieval at 29.5K (prefill 728, decode 39.8 tok/s) and 131.8K (prefill 732, decode 38.4).
+## 2025-11-28 Project Apple10: M5 Max-only capabilities, measured
+### Phase 0, capability audit
+- Hardware and OS: macOS 27.2.1, SDK 27.2, Metal compiler 32023.922. M5 Max, 40-core GPU, 18 CPU cores (6 P + 12 E), 128 GB. CPU features: SME, SME2, SME2p1, BF16, I8MM, DotProd.
+- MetalPerformancePrimitives matmul2d operand types:
+  - half/bfloat/float/int8/uint8 in all the documented combinations.
+  - Under `-std=metal4.1`, uint2b/int2b, uint4b/int4b, fp4 e2m1, fp8 e4m3/e5m2 (mostly against half/bfloat, int8 x int2/int4 -> int32).
+  - Cooperative-tensor "v2" entry points for i2/ui2.
+- Host MTLTensor types: Int2/UInt2/Int4/UInt4/FP8/FP4 (macOS 27). The packed types need the first dimension to be a multiple of 32 and 128-byte strides.
+- Multi-plane tensors: the only scale plane allowed is UE8M0 (power-of-two) with 32-element blocks. Q5_K/IQ scales are not powers of two, so blockwise scaling cannot carry them exactly.
+- A packed `tensor<device uint2b_format, ...>` cannot be built from a raw device pointer in MSL; it needs a host MTLTensor.
+### Decisive measurement: matrix units for single-token decode
+- `speed-bench/apple10/gemv_ceiling`: one-vector matvec over 65536-row matrices (far above cache), native operands, no dequantization. Checksums equal between the two paths.
+
+| Weights, K | SIMD | MPP matmul2d (8x32 tiles, one useful column) |
+|---|---|---|
+| half, 5120 | 581 GB/s | 425 |
+| half, 2304 | 545 | 249 |
+| half, 8192 | 589 | 392 |
+| int8, 5120 | 583 | 400 |
+| int8, 2304 | 573 | 401 |
+| int8, 8192 | 585 | 381 |
+
+- In the engine at 1 row, the cooperative Q5_K kernel runs 1.7-2x slower than the SIMD kernel on every shape (q_b 0.12 vs 0.066 ms, head 1.4-1.5 vs 0.85 ms).
+- Conclusion: Phases 2-4 (native INT2 IQ1_M, INT8 IQ2, integer Q5_K on TensorOps) cannot beat SIMD for plain decode on this chip. Even native operands read straight from memory, with no codebook expansion and no per-group scales, stream at about 70% of what SIMD reaches. The matrix units pay off only with several activation columns (DSpark verify, prefill), where they are already used.
+### Phase 5, Metal 4 runtime
+- GPU busy time per decode token 25.85 ms vs 25.23 ms wall (overlapping command buffers): the GPU is never idle and CPU encoding and submission are hidden.
+- Argument tables, residency sets and indirect command buffers lower CPU cost, which is not on the critical path. The GPU-side dispatch drain was already measured (about 1-2.5 ms in total; merging and overlapping neutral). Not prototyped.
+### Phase 7, model-free and hybrid speculation
+- Offline simulation over captured greedy outputs (plain 25.2 ms per token, each extra verify row 19.5 ms): prompt lookup alone gains only on code edits (39.7 -> 45.9 tok/s estimated, 92% acceptance); review, generation and JSON lose or tie.
+- Hybrid in the DSpark loop (`ds41_pld_propose`): a 4-gram match with a matching run of at least `DS4_DSPARK_PLD_MIN_RUN` tokens (default 24) replaces the neural draft for that cycle. Greedy only; verify, commit and rollback unchanged.
+
+| Workload | Plain | DSpark | Hybrid |
+|---|---|---|---|
+| Code edit (Python file, add type hints) | 38-41 | 47.5-52.9 | **56.3-57.4** |
+| JSON tool calls | 39-40 | 49-50 | 49.4 (no lookup cycles) |
+| Code generation | 38-39 | 42-43 | 43.4 |
+| Code review | 36-37 | 34.5-35.5 | 35.4 |
+
+  - Without run gating, a 4-gram match drafted on JSON key repeats and lost 11% there.
+- Gates: plain output identical to the previous commit; DSpark --quality == plain --quality; expert test passes.
+### Not done / open
+- Phase 1, the long-context KL investigation, is not started.
+- The functional 1M-context gate is not re-run: the run was stopped when the machine fell to battery, so it produced no result.
+- Production is stopped (owner's request) and still on 392b0be.
