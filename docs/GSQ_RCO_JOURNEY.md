@@ -85,3 +85,9 @@ Converting BF16 or F32 to F16 is lossy and is not allowed by the spec. Exact opt
 - Context ladder beyond 8K, memory accounting beyond the engine's own plan line: not done.
 - Prefill still 323 tok/s; the routed MoE prefill for IQ1_M/IQ2_XS uses the generic mm_id kernels, not the Metal 4 tensor (MPP) kernels the Q2 path uses.
 - Long-prompt KL gap above.
+
+## 2025-11-28 Regression run (branch cc8f4fe)
+- `make -k test`: every built test reported PASS (40 PASS lines, incl. Engram, q4k/mxfp4/iq1s dot, TP transport). The `ds4-tp: big gate completion error` lines are intentional failure injections that report PASS.
+- One target fails to compile: `ds4_cpu_test_hooks.o` uses `DS4_SHAPE_GLM52`, which is defined only under `DS4_ENABLE_GLM`. **Pre-existing**: on base 1334aa8 the same target already fails earlier (unguarded PF router calls, which this branch fixed). Not fixed here; out of scope.
+- `tests/test_metal_moe_prefill` (existing IQ2_XXS/Q2_K/Q4_K/MXFP4 MoE kernels): all PASS, 0 failures, after the moe.metal additions.
+- Not yet run: rewind/session-batch Metal targets, DSpark tests, Q2/Q1 end-to-end with this branch's binary, SSD streaming end-to-end.
