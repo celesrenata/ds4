@@ -10557,6 +10557,9 @@ kernel_attn_out_low_mpp_direct_rhs<
  * ------------------------------------------------------------------------- */
 #define DS4_GRP_MAXT 8
 #define DS4_GRP_NR0 2
+#ifndef DS4_GRP_NO_ONE
+#define DS4_GRP_NO_ONE 0   /* 1: always the dequant-then-FMA loop (A/B) */
+#endif
 
 struct ds4_grp_args {
     uint32_t in_dim;        /* gate/up input width (5120) or down input (2304) */
@@ -10703,10 +10706,13 @@ kernel void kernel_ds4_grp_pair_swiglu(
         device const int32_t *hids,
         device const float *route_w,
         device float *mid,
+        device const int32_t *active,
         uint3 tgpig [[threadgroup_position_in_grid]],
         ushort tiisg [[thread_index_in_simdgroup]],
         ushort sgitg [[simdgroup_index_in_threadgroup]]) {
-    const uint e = tgpig.z;
+    const int ae = active[tgpig.z];   /* grid z = active slot (kernel_ds4_grp_compact) */
+    if (ae < 0) return;
+    const uint e = (uint)ae;
     const int cnt = min(htpe[e], DS4_GRP_MAXT);
     if (cnt <= 0) return;
     const uint row0 = (tgpig.x * 2u + sgitg) * DS4_GRP_NR0;
@@ -10718,6 +10724,20 @@ kernel void kernel_ds4_grp_pair_swiglu(
     device const char *gbase = gate_w + (uint64_t)e * args.expert_bytes;
     device const char *ubase = up_w + (uint64_t)e * args.expert_bytes;
     const int nb32 = args.in_dim / 32;
+    if (cnt == 1 && !DS4_GRP_NO_ONE) {
+        /* one routed token (most experts in a 2-3 row verify): the decode kernels' direct dot */
+        for (int ib32 = tiisg; ib32 < nb32; ib32 += 32) {
+            float yl[32];
+            float4 sumy;
+            ds4_grp_load_y(x + (uint64_t)tok[0] * args.in_dim + 32 * ib32, yl, sumy);
+            const int ibl = ib32 / 8, ib = ib32 % 8;
+            for (short r = 0; r < DS4_GRP_NR0; ++r) {
+                const uint row = row0 + r < args.out_rows ? row0 + r : row0;
+                sg[r][0] += Q::dot(Q::load(gbase + (uint64_t)row * args.row_bytes, ibl, ib), yl, sumy);
+                su[r][0] += Q::dot(Q::load(ubase + (uint64_t)row * args.row_bytes, ibl, ib), yl, sumy);
+            }
+        }
+    } else
     for (int ib32 = tiisg; ib32 < nb32; ib32 += 32) {
         const int ibl = ib32 / 8, ib = ib32 % 8;
         for (short r = 0; r < DS4_GRP_NR0; ++r) {
@@ -10760,10 +10780,13 @@ kernel void kernel_ds4_grp_down(
         device const int32_t *htpe,
         device const int32_t *hids,
         device float *expert_out,
+        device const int32_t *active,
         uint3 tgpig [[threadgroup_position_in_grid]],
         ushort tiisg [[thread_index_in_simdgroup]],
         ushort sgitg [[simdgroup_index_in_threadgroup]]) {
-    const uint e = tgpig.z;
+    const int ae = active[tgpig.z];
+    if (ae < 0) return;
+    const uint e = (uint)ae;
     const int cnt = min(htpe[e], DS4_GRP_MAXT);
     if (cnt <= 0) return;
     const uint row0 = (tgpig.x * 2u + sgitg) * DS4_GRP_NR0;
@@ -10774,6 +10797,18 @@ kernel void kernel_ds4_grp_down(
     for (short r = 0; r < DS4_GRP_NR0; ++r) for (short t = 0; t < DS4_GRP_MAXT; ++t) sd[r][t] = 0.f;
     device const char *base = down_w + (uint64_t)e * args.expert_bytes;
     const int nb32 = args.in_dim / 32;
+    if (cnt == 1 && !DS4_GRP_NO_ONE) {
+        for (int ib32 = tiisg; ib32 < nb32; ib32 += 32) {
+            float yl[32];
+            float4 sumy;
+            ds4_grp_load_y(mid + (uint64_t)pair[0] * args.in_dim + 32 * ib32, yl, sumy);
+            const int ibl = ib32 / 8, ib = ib32 % 8;
+            for (short r = 0; r < DS4_GRP_NR0; ++r) {
+                const uint row = row0 + r < args.out_rows ? row0 + r : row0;
+                sd[r][0] += Q::dot(Q::load(base + (uint64_t)row * args.row_bytes, ibl, ib), yl, sumy);
+            }
+        }
+    } else
     for (int ib32 = tiisg; ib32 < nb32; ib32 += 32) {
         const int ibl = ib32 / 8, ib = ib32 % 8;
         for (short r = 0; r < DS4_GRP_NR0; ++r) {
@@ -10797,6 +10832,18 @@ kernel void kernel_ds4_grp_down(
     }
 }
 
+/* active[k] = k-th expert (ascending) with routed pairs, -1 past the end; one thread. */
+kernel void kernel_ds4_grp_compact(
+        device const int32_t *htpe,
+        device int32_t *active,
+        constant uint &n_expert,
+        constant uint &n_slots,
+        uint tid [[thread_position_in_grid]]) {
+    if (tid != 0) return;
+    uint k = 0;
+    for (uint e = 0; e < n_expert && k < n_slots; ++e) if (htpe[e] > 0) active[k++] = (int32_t)e;
+    for (; k < n_slots; ++k) active[k] = -1;
+}
 /* out[token][row] = sum over slots 0..n_used-1 of expert_out[token*n_used + slot][row]. */
 kernel void kernel_ds4_grp_sum(
         constant ds4_grp_args &args,
