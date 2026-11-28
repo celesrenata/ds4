@@ -137,6 +137,22 @@ int main(int argc, char **argv) {
             }
             ds4_gpu_tensor_free(xr); ds4_gpu_tensor_free(ir); ds4_gpu_tensor_free(wr);
         }
+        if (ok && getenv("DS4_TEST_CODER_BENCH") && T == 5) {
+            const int iters = atoi(getenv("DS4_TEST_CODER_BENCH"));
+            struct timespec t0, t1;
+            bool hm = false;
+            for (int pass = 0; ok && pass < 2; pass++) {
+                clock_gettime(CLOCK_MONOTONIC, &t0);
+                ok = ds4_gpu_begin_commands() != 0;
+                for (int k = 0; ok && k < (pass ? iters : 3); k++)
+                    ok = ds4_gpu_routed_moe_batch_tensor(out, gate, up, mid, down, model, total, 0, up_off, down_off,
+                        h.gt, h.dt, h.gbytes, grow, h.dbytes, drow, D, H, D, it, wt, E, SEL, CLAMP, xt, 0, T, &hm, true);
+                ok = ok && ds4_gpu_end_commands() != 0;
+                clock_gettime(CLOCK_MONOTONIC, &t1);
+            }
+            const double ms = ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) / iters;
+            printf("bench batch T=5 layer %2u: %.3f ms per layer (%.3f ms per token)\n", h.layer, ms, ms / 5);
+        }
         /* Prefill: all tokens in one batched dispatch. */
         bool half_mid = false;
         ok = ok && ds4_gpu_tensor_fill_f32(out, NAN, T * D) &&

@@ -3047,6 +3047,7 @@ typedef struct ds4_model {
  * dense tensors keep the published types (Q5_K, F32, exact F32/F16 widenings
  * of BF16), which the generic dense paths serve instead of Q8_0/F16 fast paths. */
 static bool g_ds4_gsq_rco_coder;
+static double g_ds41_bt_moe[4]; /* DS4_V41_BATCH_TIMING: router, shared, routed */
 static uint32_t ds41_coder_f32(const ds4_tensor *t) {
     return g_ds4_gsq_rco_coder && t && t->type == DS4_TENSOR_F32 ? DS4_TENSOR_F32 : DS4_TENSOR_F16;
 }
@@ -44152,6 +44153,23 @@ static bool ds41_moe_partial(ds41_gpu_graph *g, const ds4_model *m,
          (shared_down && !(shared_split ? ds41_shared_down_half(g, m, l) : ds41_shared_down(g, m, l))))) return false;
     bool routed_ok;
     const ds4_gpu_tensor *selected = g->selected, *weights = g->route_weights;
+    /* DS4_V41_ROUTE_LOG=FILE: append "layer e0..e5" per decoded token (diagnostic; syncs). */
+    static FILE *route_log;
+    static int route_log_on = -1;
+    if (route_log_on < 0) {
+        const char *p = getenv("DS4_V41_ROUTE_LOG");
+        route_log = p ? fopen(p, "a") : NULL;
+        route_log_on = route_log != NULL;
+    }
+    if (route_log_on && ds4_gpu_end_commands()) {
+        int32_t ids[16];
+        if (DS4_N_EXPERT_USED <= 16 && ds4_gpu_tensor_read(g->selected, 0, ids, DS4_N_EXPERT_USED * sizeof(int32_t))) {
+            fprintf(route_log, "%u", il);
+            for (uint32_t k = 0; k < DS4_N_EXPERT_USED; k++) fprintf(route_log, " %d", ids[k]);
+            fputc('\n', route_log);
+        }
+        ds4_gpu_begin_commands();
+    }
     uint32_t n_used = DS4_N_EXPERT_USED;
 #ifndef __APPLE__
     if (g->tp_world == 2) {
@@ -45049,7 +45067,7 @@ static bool ds41_router_batch(ds41_gpu_graph *g, const ds4_model *m,
 
 /* Without shared_down the shared expert's down projection waits for
  * ds41_moe_expand_batch, which folds it into the expand. */
-static bool ds41_moe_batch(ds41_gpu_graph *g, const ds4_model *m,
+static bool ds41_moe_batch_impl(ds41_gpu_graph *g, const ds4_model *m,
                            const ds4_layer_weights *l, uint32_t il, uint32_t count,
                            bool shared_owner, bool shared_down) {
     ds41_prefill_row *b = &g->batch;
@@ -45108,6 +45126,19 @@ static bool ds41_moe_batch(ds41_gpu_graph *g, const ds4_model *m,
         (!shared_owner || (!balance_shared && g->tp_rank != (il & 1u)) ||
             ds4_gpu_add_tensor(b->routed, b->routed, b->shared, count * DS4_N_EMBD)) &&
         ds41_sum_partial_batch(g, b->routed, il, DS4_TP_GATE_FFN, count);
+}
+static bool ds41_moe_batch(ds41_gpu_graph *g, const ds4_model *m,
+                           const ds4_layer_weights *l, uint32_t il, uint32_t count,
+                           bool shared_owner, bool shared_down) {
+    static int on = -1;
+    if (on < 0) on = getenv("DS4_V41_BATCH_TIMING") != NULL;
+    if (!on) return ds41_moe_batch_impl(g, m, l, il, count, shared_owner, shared_down);
+    bool ok = ds4_gpu_end_commands() && ds4_gpu_begin_commands();
+    const double t0 = now_sec();
+    ok = ok && ds41_moe_batch_impl(g, m, l, il, count, shared_owner, shared_down) &&
+        ds4_gpu_end_commands() && ds4_gpu_begin_commands();
+    g_ds41_bt_moe[0] += now_sec() - t0;
+    return ok;
 }
 
 /* The MoE tail of a few rows: the pending shared down projection joins the
@@ -46321,8 +46352,9 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
     }
     DS41_BT(3);
     if (bt_on)
-        fprintf(stderr, "ds4: V4.1 batch step rows=%d hc+proj=%.2f attn+out=%.2f moe+tail=%.2f head=%.2f ms\n",
-                count, bt[0] * 1e3, bt[1] * 1e3, bt[2] * 1e3, bt[3] * 1e3);
+        fprintf(stderr, "ds4: V4.1 batch step rows=%d hc+proj=%.2f attn+out=%.2f moe+tail=%.2f head=%.2f ms (moe_batch=%.2f)\n",
+                count, bt[0] * 1e3, bt[1] * 1e3, bt[2] * 1e3, bt[3] * 1e3, g_ds41_bt_moe[0] * 1e3);
+    if (bt_on) g_ds41_bt_moe[0] = 0;
 #undef DS41_BT
     ds4_gpu_tensor_free(batch_logits);
     if (!ok) fprintf(stderr, "ds4: V4.1 session batch failed at layer %u (%d rows)\n", il, count);

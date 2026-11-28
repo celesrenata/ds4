@@ -131,3 +131,11 @@ Rejected (measured, reverted):
 DSpark remains a net loss (conf 0.6: 24.5 tok/s vs about 32 plain). Making it pay needs verify-specific work: experts that read each distinct expert once across rows and attention for several rows of one session in one pass. Not started.
 
 Thermal: six consecutive 256-token runs drift from 34.3 to 30.8 tok/s decode (about 10%); single-run numbers carry that error.
+
+## 2025-11-28 DSpark verify: expert grouping, and why DSpark stays off
+- Expert overlap in 6-token windows (160 decoded tokens, all layers; `DS4_V41_ROUTE_LOG`): 20.6 distinct experts of 36 (token, expert) pairs (57%); 2-token windows 80%, 4-token 65%.
+- Added a small-batch (2..8 tokens) routed-MoE path grouped by expert (`kernel_ds4_grp_*`, map0 lists, one simdgroup per expert row pair serving every routed token; decode-once-then-FMA). Correct against the float64 reference (about 1e-6), mutation-checked, off under --quality, `DS4_METAL_DISABLE_CODER_GROUPED_MOE=1` to disable.
+- Measured: 5-token batch where all tokens share the same 6 experts (best case): 0.95 -> 0.71 ms per layer, still 3.5x one token (0.20 ms). The batched expert work is limited by dequantization and FMA issue (about 20% of FP32 peak), not by weight bandwidth, so reading each expert once buys little. Matrix-unit (simdgroup MMA) small-N kernels would be the next step.
+- Verify step (6 rows, synced timers): hc+proj 33 ms, attention+output 62, moe_batch 65 (router + shared expert + routed), head 6. Grouping did not move the synced moe+tail figure measurably.
+- DSpark end to end (2.9K prompt, 256 tokens, --dspark default confidence): grouped 23.0/22.8 tok/s vs ungrouped 22.4/22.5, plain decode 33-35 tok/s in the same session. Acceptance 79% vs 75% (rounding changes accepted drafts).
+- Break-even estimate: with about 2.9 tokens per 6-row cycle and about 20 ms drafting, the 6-row verify must fall below about 70 ms; it is about 170 ms. That needs every part of the verify step 2.4x faster, including per-row attention, which would need a rollback-safe batched attention path. **DSpark stays off for the Coder.**
