@@ -23,17 +23,20 @@ int main(int argc, char **argv) {
         {"attn_out_b Q5_K 8192->5120", 13, 8192, 5120, 256, 176},
         {"shexp_gate Q5_K 5120->2304", 13, 5120, 2304, 256, 176},
         {"output    Q5_K 5120->129280", 13, 5120, 129280, 256, 176},
+        {"shexp_down Q5_K 2304->5120", 13, 2304, 5120, 256, 176},
         {"attn_q_a  Q8_0 5120->1280", 8, 5120, 1280, 32, 34},
     };
     if (!ds4_gpu_init()) return 1;
     for (size_t s = 0; s < sizeof(shapes) / sizeof(shapes[0]); s++) {
         const uint64_t row = (uint64_t)shapes[s].in / shapes[s].block * shapes[s].bytes;
-        const uint64_t bytes = row * shapes[s].out, page = 16384, map = (bytes + page - 1) / page * page;
+        const uint64_t bytes = row * shapes[s].out, page = 16384, one = (bytes + page - 1) / page * page;
+        /* DS4_DENSE_COLD=1: rotate over >= 1 GiB of copies so every dispatch reads DRAM. */
+        const uint64_t copies = getenv("DS4_DENSE_COLD") ? (1ull << 30) / one + 1 : 1, map = one * copies;
         uint8_t *w = mmap(NULL, map, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        for (uint64_t i = 0; i < bytes; i++) w[i] = (uint8_t)(i * 2654435761u >> 13);
+        for (uint64_t i = 0; i < map; i++) w[i] = (uint8_t)(i * 2654435761u >> 13);
         /* keep half-precision scales finite: small positive d/dmin */
-        for (uint64_t b = 0; b < bytes / shapes[s].bytes; b++) {
-            uint8_t *blk = w + b * shapes[s].bytes;
+        for (uint64_t b = 0; b < copies * (bytes / shapes[s].bytes); b++) {
+            uint8_t *blk = w + b / (bytes / shapes[s].bytes) * one + b % (bytes / shapes[s].bytes) * shapes[s].bytes;
             blk[0] = 0x00; blk[1] = 0x20;
             if (shapes[s].type == 13) { blk[2] = 0x00; blk[3] = 0x20; }
         }
@@ -47,7 +50,7 @@ int main(int argc, char **argv) {
             ds4_gpu_begin_commands();
             t0 = now_ms();
             for (int k = 0; k < n; k++)
-                ds4_gpu_matmul_quant_tensor(yt, w, map, 0, shapes[s].type, shapes[s].in, shapes[s].out, xt, 1);
+                ds4_gpu_matmul_quant_tensor(yt, w, map, (uint64_t)(k % copies) * one, shapes[s].type, shapes[s].in, shapes[s].out, xt, 1);
             ds4_gpu_end_commands();
         }
         const double ms = (now_ms() - t0) / iters;

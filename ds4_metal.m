@@ -43646,7 +43646,7 @@ static int ds4_gpu_routed_moe_coder_one(
     const char *gs = ds4_gpu_grp_suffix(gate_type), *ds = ds4_gpu_grp_suffix(down_type);
     if (!gs || !ds || g_quality_mode || g_ssd_streaming_mode || g_tp_split_world > 1 ||
         n_used == 0 || n_used > 16 || (in_dim % 256u) || (mid_dim % 256u) ||
-        !getenv("DS4_METAL_CODER_FUSED_ONE")) return -1;   /* opt-in: no end-to-end gain measured */
+        getenv("DS4_METAL_DISABLE_CODER_FUSED_ONE")) return -1;   /* default since vectorized dots: +7% decode */
     if (!g_initialized && !ds4_gpu_init()) return 0;
     if (ds4_gpu_tensor_bytes(mid) < (uint64_t)n_used * mid_dim * 4u ||
         ds4_gpu_tensor_bytes(out) < (uint64_t)out_dim * 4u) return -1;
@@ -43654,9 +43654,9 @@ static int ds4_gpu_routed_moe_coder_one(
         char name[96];
         snprintf(name, sizeof(name), "kernel_ds4_one_pair_swiglu_%s_r%d", gs, nr0);
         id<MTLComputePipelineState> k1 = ds4_gpu_get_pipeline(name);
-        /* DS4_CODER_ONE_DOWN_PAR=NR0 (2|4): slot-parallel down kernel */
+        /* DS4_CODER_ONE_DOWN_PAR=NR0 (2 default|4, 0 = off): slot-parallel down kernel */
         static int dpar = -1;
-        if (dpar < 0) { const char *e = getenv("DS4_CODER_ONE_DOWN_PAR"); dpar = e ? atoi(e) : 0; if (dpar != 2 && dpar != 4) dpar = 0; }
+        if (dpar < 0) { const char *e = getenv("DS4_CODER_ONE_DOWN_PAR"); dpar = e ? atoi(e) : 2; if (dpar != 2 && dpar != 4) dpar = 0; }
         const bool use_dpar = dpar && n_used <= 8;
         if (use_dpar) snprintf(name, sizeof(name), "kernel_ds4_one_down_sum_par_%s_r%d", ds, dpar);
         else snprintf(name, sizeof(name), "kernel_ds4_one_down_sum_%s_r%d", ds, nr0);
