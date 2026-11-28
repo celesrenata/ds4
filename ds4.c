@@ -44145,10 +44145,13 @@ static bool ds41_moe_partial(ds41_gpu_graph *g, const ds4_model *m,
     }
 #endif
     const bool shared_fused = shared_here && !shared_queued &&
-        l->ffn_gate_shexp->type == DS4_TENSOR_Q8_0 && l->ffn_up_shexp->type == DS4_TENSOR_Q8_0 &&
-        ds4_gpu_dsv41_shared_swiglu(g->shared_mid, g->shared_gate, g->shared_up, m->map, m->size,
-            l->ffn_gate_shexp->abs_offset + shared_lane, l->ffn_up_shexp->abs_offset + shared_lane,
-            DS4_N_EMBD, shared_dim, g->norm, DS4_SWIGLU_CLAMP_EXP, 1u);
+        ((l->ffn_gate_shexp->type == DS4_TENSOR_Q8_0 && l->ffn_up_shexp->type == DS4_TENSOR_Q8_0 &&
+          ds4_gpu_dsv41_shared_swiglu(g->shared_mid, g->shared_gate, g->shared_up, m->map, m->size,
+              l->ffn_gate_shexp->abs_offset + shared_lane, l->ffn_up_shexp->abs_offset + shared_lane,
+              DS4_N_EMBD, shared_dim, g->norm, DS4_SWIGLU_CLAMP_EXP, 1u)) ||
+         (!shared_split && l->ffn_gate_shexp->type == DS4_TENSOR_Q5_K && l->ffn_up_shexp->type == DS4_TENSOR_Q5_K &&
+          ds4_gpu_dsv41_shared_swiglu_q5_K(g->shared_mid, m->map, m->size, l->ffn_gate_shexp->abs_offset,
+              l->ffn_up_shexp->abs_offset, DS4_N_EMBD, DS4_N_FF_EXP, g->norm, DS4_SWIGLU_CLAMP_EXP)));
     if (shared_here && !shared_queued &&
         ((!shared_fused &&
           (shared_split ||
