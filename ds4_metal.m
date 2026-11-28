@@ -7853,6 +7853,7 @@ int ds4_gpu_init(void) {
         }
         MTLCompileOptions *options = [MTLCompileOptions new];
         NSMutableDictionary *macros = [NSMutableDictionary new];
+        if (getenv("DS4_METAL_GRP_NO_ONE")) macros[@"DS4_GRP_NO_ONE"] = @"1";   /* A/B: grouped one-token path off */
         if (g_metal4_tensor_api_enabled) {
             macros[@"DS4_METAL_HAS_TENSOR"] = @"1";
             fprintf(stderr, "ds4: Metal 4 tensor API enabled for Tensor kernels\n");
@@ -46716,7 +46717,15 @@ static int ds4_gpu_routed_moe_grouped_small(
         id<MTLComputePipelineState> down_pipe = ds4_gpu_get_pipeline(name);
         id<MTLComputePipelineState> sum_pipe = ds4_gpu_get_pipeline("kernel_ds4_grp_sum");
         id<MTLComputePipelineState> map_pipe = ds4_gpu_get_pipeline(ds4_gpu_mul_mm_id_map0_name(n_used));
-        if (!pair_pipe || !down_pipe || !sum_pipe || !map_pipe) return -1;
+        id<MTLComputePipelineState> compact_pipe = ds4_gpu_get_pipeline("kernel_ds4_grp_compact");
+        if (!pair_pipe || !down_pipe || !sum_pipe || !map_pipe || !compact_pipe) return -1;
+        /* active-expert list: grid z covers at most n_tokens * n_used experts, not all of them */
+        static int no_compact = -1;
+        if (no_compact < 0) no_compact = getenv("DS4_METAL_GRP_NO_COMPACT") != NULL;   /* old full-expert grid */
+        const uint32_t n_slots = no_compact ? n_total_expert : (uint32_t)(pairs < n_total_expert ? pairs : n_total_expert);
+        static id<MTLBuffer> active_buf;
+        if (!active_buf) active_buf = [g_device newBufferWithLength:1024u * sizeof(int32_t) options:MTLResourceStorageModePrivate];
+        if (!active_buf || n_slots > 1024u) return -1;
         const uint64_t gate_bytes = (uint64_t)n_total_expert * gate_expert_bytes;
         const uint64_t down_bytes = (uint64_t)n_total_expert * down_expert_bytes;
         uint64_t gi = 0, ui = 0, di = 0;
@@ -46735,6 +46744,16 @@ static int ds4_gpu_routed_moe_grouped_small(
         if (!ds4_gpu_encode_mul_mm_id_map(cb, map_pipe, &map_args, &mm_args,
                                           ds4_gpu_tensor_buffer(selected), ds4_gpu_tensor_offset(selected))) return 0;
         const NSUInteger tpe_bytes = (NSUInteger)n_total_expert * sizeof(int32_t);
+        {
+            id<MTLComputeCommandEncoder> cenc = ds4_gpu_compute_encoder(cb);
+            [cenc setComputePipelineState:compact_pipe];
+            [cenc setBuffer:g_moe_id_map_buffer offset:0 atIndex:0];
+            [cenc setBuffer:active_buf offset:0 atIndex:1];
+            [cenc setBytes:&n_total_expert length:sizeof(n_total_expert) atIndex:2];
+            [cenc setBytes:&n_slots length:sizeof(n_slots) atIndex:3];
+            [cenc dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            ds4_gpu_end_compute_encoder(cb, cenc);
+        }
         struct { uint32_t in_dim, out_rows, n_tokens, n_used; uint64_t row_bytes, expert_bytes; float clamp; } a1 =
             {in_dim, mid_dim, n_tokens, n_used, gate_row_bytes, gate_expert_bytes, clamp},
             a2 = {mid_dim, out_dim, n_tokens, n_used, down_row_bytes, down_expert_bytes, clamp};
@@ -46748,7 +46767,8 @@ static int ds4_gpu_routed_moe_grouped_small(
         [enc setBuffer:g_moe_id_map_buffer offset:tpe_bytes atIndex:5];
         [enc setBuffer:ds4_gpu_tensor_buffer(weights) offset:ds4_gpu_tensor_offset(weights) atIndex:6];
         [enc setBuffer:ds4_gpu_tensor_buffer(mid) offset:ds4_gpu_tensor_offset(mid) atIndex:7];
-        [enc dispatchThreadgroups:MTLSizeMake((mid_dim + 3u) / 4u, 1, n_total_expert)
+        [enc setBuffer:active_buf offset:0 atIndex:8];
+        [enc dispatchThreadgroups:MTLSizeMake((mid_dim + 3u) / 4u, 1, n_slots)
              threadsPerThreadgroup:MTLSizeMake(32, 2, 1)];
         ds4_gpu_end_compute_encoder(cb, enc);
         enc = ds4_gpu_compute_encoder(cb);
@@ -46759,7 +46779,8 @@ static int ds4_gpu_routed_moe_grouped_small(
         [enc setBuffer:g_moe_id_map_buffer offset:0 atIndex:3];
         [enc setBuffer:g_moe_id_map_buffer offset:tpe_bytes atIndex:4];
         [enc setBuffer:ds4_gpu_tensor_buffer(experts) offset:ds4_gpu_tensor_offset(experts) atIndex:5];
-        [enc dispatchThreadgroups:MTLSizeMake((out_dim + 3u) / 4u, 1, n_total_expert)
+        [enc setBuffer:active_buf offset:0 atIndex:6];
+        [enc dispatchThreadgroups:MTLSizeMake((out_dim + 3u) / 4u, 1, n_slots)
              threadsPerThreadgroup:MTLSizeMake(32, 2, 1)];
         ds4_gpu_end_compute_encoder(cb, enc);
         enc = ds4_gpu_compute_encoder(cb);

@@ -194,6 +194,51 @@ int main(int argc, char **argv) {
             const double ms = ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) / iters;
             printf("bench batch T=5 layer %2u: %.3f ms per layer (%.3f ms per token)\n", h.layer, ms, ms / 5);
         }
+        /* Mixed routing (2 tokens): one shared expert, every other expert routed
+         * once (copies of real experts in unused slots), so the grouped small-batch
+         * kernels' one-token path is covered. Reference: the per-token decode path,
+         * itself checked against the float64 reference above. */
+        double e3 = 0.0;
+        if (ok && T >= 2) {
+            int32_t cpy[SEL];
+            int nc = 0;
+            for (int e = 0; e < E && nc < SEL; e++) {
+                bool used = false;
+                for (int k = 0; k < SEL; k++) used |= slots[k] == e;
+                if (!used) cpy[nc++] = e;
+            }
+            for (int part = 0; part < 3; part++) {
+                const uint64_t base = part == 0 ? 0 : part == 1 ? up_off : down_off;
+                const uint64_t stride = part == 2 ? h.dbytes : h.gbytes;
+                for (int k = 1; k < SEL; k++)
+                    memcpy(model + base + (uint64_t)cpy[k] * stride, model + base + (uint64_t)slots[k] * stride, stride);
+            }
+            int32_t mids[2 * SEL];
+            for (int k = 0; k < SEL; k++) { mids[k] = slots[k]; mids[SEL + k] = k == 0 ? slots[0] : cpy[k]; }
+            ds4_gpu_tensor *it2 = ds4_gpu_tensor_alloc(sizeof(mids));
+            ds4_gpu_tensor *x2 = ds4_gpu_tensor_view(xt, 0, (uint64_t)2 * D * 4);
+            float *ref = calloc((size_t)2 * D, sizeof(float)), *bat = calloc((size_t)2 * D, sizeof(float));
+            bool hm2 = false;
+            ok = it2 && x2 && ref && bat && ds4_gpu_tensor_write(it2, 0, mids, sizeof(mids));
+            for (uint32_t t = 0; ok && t < 2; t++) {
+                ds4_gpu_tensor *xr = ds4_gpu_tensor_view(xt, (uint64_t)t * D * 4, (uint64_t)D * 4);
+                ds4_gpu_tensor *ir = ds4_gpu_tensor_view(it2, (uint64_t)t * SEL * 4, SEL * 4);
+                ds4_gpu_tensor *wr = ds4_gpu_tensor_view(wt, (uint64_t)t * SEL * 4, SEL * 4);
+                ok = xr && ir && wr && ds4_gpu_begin_commands() &&
+                     ds4_gpu_routed_moe_one_tensor(out, gate, up, mid, down, model, total, 0, up_off, down_off,
+                         h.gt, h.dt, h.gbytes, grow, h.dbytes, drow, D, H, D, ir, wr, E, SEL, CLAMP,
+                         xr, NULL, 0, true) &&
+                     ds4_gpu_end_commands() && ds4_gpu_tensor_read(out, 0, ref + (size_t)t * D, (uint64_t)D * 4);
+                ds4_gpu_tensor_free(xr); ds4_gpu_tensor_free(ir); ds4_gpu_tensor_free(wr);
+            }
+            ok = ok && ds4_gpu_tensor_fill_f32(out, NAN, 2 * D) &&
+                 ds4_gpu_routed_moe_batch_tensor(out, gate, up, mid, down, model, total, 0, up_off, down_off,
+                     h.gt, h.dt, h.gbytes, grow, h.dbytes, drow, D, H, D, it2, wt, E, SEL, CLAMP,
+                     x2, 0, 2, &hm2, true) &&
+                 ds4_gpu_tensor_read(out, 0, bat, sizeof(float) * 2 * D);
+            e3 = ok ? rel_err(bat, ref, (size_t)2 * D) : INFINITY;
+            ds4_gpu_tensor_free(it2); ds4_gpu_tensor_free(x2); free(ref); free(bat);
+        }
         /* Prefill: all tokens in one batched dispatch. */
         bool half_mid = false;
         ok = ok && ds4_gpu_tensor_fill_f32(out, NAN, T * D) &&
@@ -202,9 +247,9 @@ int main(int argc, char **argv) {
                  xt, 0, T, &half_mid, true) &&
              ds4_gpu_tensor_read(out, 0, got, sizeof(float) * T * D);
         const double e2 = ok ? rel_err(got, want, (size_t)T * D) : INFINITY;
-        const bool pass = ok && e1 <= tol && e2 <= (half_mid ? tol_half : tol);
-        printf("case %u T=%2u layer %2u gate=%u down=%u decode_err=%.3g batch_err=%.3g half_mid=%d %s\n",
-               c, T, h.layer, h.gt, h.dt, e1, e2, (int)half_mid, pass ? "PASS" : "FAIL");
+        const bool pass = ok && e1 <= tol && e2 <= (half_mid ? tol_half : tol) && e3 <= tol;
+        printf("case %u T=%2u layer %2u gate=%u down=%u decode_err=%.3g batch_err=%.3g mixed_err=%.3g half_mid=%d %s\n",
+               c, T, h.layer, h.gt, h.dt, e1, e2, e3, (int)half_mid, pass ? "PASS" : "FAIL");
         failures += !pass;
         ds4_gpu_tensor_free(xt); ds4_gpu_tensor_free(it); ds4_gpu_tensor_free(wt);
         ds4_gpu_tensor_free(gate); ds4_gpu_tensor_free(up); ds4_gpu_tensor_free(mid);
