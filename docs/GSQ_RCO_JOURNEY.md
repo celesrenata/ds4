@@ -107,3 +107,27 @@ Converting BF16 or F32 to F16 is lossy and is not allowed by the spec. Exact opt
 - Context ladder (docs/GSQ_RCO_CONTEXT.md, raw docs/data/context_ladder.log): 5/5 retrieval at 7K, 30K, 64K, 132K, 260K, 472K, 861K and **1,027,259 tokens** (ctx 1,048,576; prefill 520 tok/s average, about 33 min; decode 29.2 tok/s; 84.64 GiB planned; process peak footprint 17.1 GB excluding mapped weights).
 - Probe estimate was 3.1 chars/token; at large sizes the haystack is 3.37 chars/token (more prose), so targets undershoot.
 - Preliminary mastermind eval and the loop-guard finding: docs/GSQ_RCO_QUALITY.md.
+
+## 2025-11-28 Decode and DSpark-verify optimization round
+Method: `speed-bench/coder_ab.sh` (alternating A/B, medians), GPU-synced stage timers (`DS4_V41_BATCH_TIMING`, `DS4_V41_DECODE_GPU_TIMING`, `..._DETAIL`; diagnostic only, they inflate wall time), `DS4_METAL_GPU_BUSY_PROFILE`, expert microbench (`DS4_TEST_CODER_BENCH=N tests/test_metal_coder_experts`), dense microbench (`speed-bench/coder_dense_bench`).
+
+Findings:
+- Plain decode is GPU-bound: GPU busy about 100% of wall (5.8 s GPU for 5.65 s of 200-token generation). Per-token weight traffic (experts about 2.6 GB incl. shared, attention projections about 3.6 GB, head 0.45 GB) at the measured 200-560 GB/s accounts for the 28-30 ms step. No single kernel dominates; routed experts are about 8.5 ms of it.
+- 6-row DSpark verify step: 183 ms (hc+proj 33, attention+output 76, moe+tail 68, head 6) vs 29.7 ms single step, i.e. almost no amortization. Per-row attention is inherent (each row has its own position); experts scale with distinct experts touched.
+- Expert microbench (6 real experts, may be partly cache-resident): IQ1_M 189 GB/s, IQ2_XS 270-300, IQ2_XXS (existing kernel) 309.
+
+Kept:
+- IQ1_M decode kernel restructured after llama.cpp (nibble grid iq1s_grid_gpu, delta folded into input sums): microbench 189 -> 213 GB/s, errors unchanged (1e-6).
+- Grouped Q5_K attention output: the 8 per-group matvecs as one dispatch (existing tuned kernel, groups as tokens): byte-identical output, decode median +2.9% (31.83 vs 30.93, 3 pairs).
+- Verify rows: Coder attention output batched across rows; F32 small batches as one matmul (both off under --quality). Verify step attention+output 76 -> 63 ms.
+- End to end vs deployed 392b0be (3 alternating pairs, 2.9K prompt): decode 34.52/32.19/31.48 vs 34.29/31.57/30.83 (+1-2%), prefill within noise.
+
+Rejected (measured, reverted):
+- Fused HC block-input kernel with F32 mixer weights: 33.75 vs 33.94 tok/s (no gain).
+- IQ1_M / IQ2_XS with 4 rows per SIMD group: 184-203 vs 213 GB/s.
+- Balanced short-row Q5_K matvec for attn_q_b (1280-wide): 383 vs 431 GB/s.
+- Larger attention-output sub-chunks in prefill (earlier): slower.
+
+DSpark remains a net loss (conf 0.6: 24.5 tok/s vs about 32 plain). Making it pay needs verify-specific work: experts that read each distinct expert once across rows and attention for several rows of one session in one pass. Not started.
+
+Thermal: six consecutive 256-token runs drift from 34.3 to 30.8 tok/s decode (about 10%); single-run numbers carry that error.
