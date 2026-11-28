@@ -35,6 +35,9 @@ int ds4_gpu_dsv41_router_rows(ds4_gpu_tensor *selected, ds4_gpu_tensor *weights,
 int ds4_gpu_dsv41_matmul_f32_rows(ds4_gpu_tensor *out, const void *model_map, uint64_t model_size,
                                   uint64_t weight_offset, uint32_t in_dim, uint32_t out_dim,
                                   const ds4_gpu_tensor *x, uint32_t rows);
+/* [rows][groups][width] -> [groups][rows][width]; inverse reverses it. width % 4 == 0. */
+int ds4_gpu_dsv41_group_permute(ds4_gpu_tensor *dst, const ds4_gpu_tensor *src,
+                                uint32_t rows, uint32_t groups, uint32_t width, bool inverse);
 int ds4_gpu_dsv41_quantize(ds4_gpu_tensor *x, uint32_t width, uint32_t rows,
                           ds4_v41_activation_format format);
 #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD) && !defined(DS4_NO_GPU)

@@ -42608,6 +42608,7 @@ typedef struct {
     ds41_prefill_row batch, *rows_view;
     ds41_prefill_row carry;
     ds4_gpu_tensor *prefill_tokens;
+    ds4_gpu_tensor *group_heads, *group_low; /* Coder grouped attention-output scratch */
     ds41_dspark *dspark;
 #define DS41_FIELD(name, count) ds4_gpu_tensor *name;
     DS41_SCRATCH(DS41_FIELD)
@@ -42672,6 +42673,8 @@ static void ds41_graph_free(ds41_gpu_graph *g) {
     free(g->prefill_ids);
     free(g->rows_view);
     ds4_gpu_tensor_free(g->prefill_tokens);
+    ds4_gpu_tensor_free(g->group_heads);
+    ds4_gpu_tensor_free(g->group_low);
     memset(g, 0, sizeof(*g));
     g->table[0].fd = g->table[1].fd = -1;
 }
@@ -43501,6 +43504,44 @@ static bool ds41_attention_low_batch(ds41_gpu_graph *g, const ds4_model *m,
             DS4_N_OUT_GROUP, g->batch.heads, count);
 }
 
+/* Coder (non-Q8 attn_output_a): low[t][g] = A_g heads[t][g] for all rows,
+ * as one batched dense-quant matmul per group over permuted sub-chunks.
+ * Same products and BF16 rounding as the per-row path. */
+static bool ds41_attention_low_dense_batch(ds41_gpu_graph *g, const ds4_model *m,
+                                           const ds4_layer_weights *l, uint32_t count) {
+    if (getenv("DS4_METAL_DISABLE_V41_DENSE_LOW_BATCH") || l->attn_output_a->type == DS4_TENSOR_Q8_0)
+        return false;
+    enum { SUB = 512u, GD = 4096u, RANK = 1024u, NG = 8u };
+    if (DS4_N_OUT_GROUP != NG || DS4_N_LORA_O != RANK) return false;
+    if (!g->group_heads) {
+        g->group_heads = ds4_gpu_tensor_alloc((uint64_t)SUB * NG * GD * sizeof(float));
+        g->group_low = ds4_gpu_tensor_alloc((uint64_t)SUB * NG * RANK * sizeof(float));
+        if (!g->group_heads || !g->group_low) return false;
+    }
+    uint64_t row_bytes;
+    if (!tensor_nbytes(l->attn_output_a->type, GD, &row_bytes)) return false;
+    ds41_prefill_row *b = &g->batch;
+    bool ok = true;
+    for (uint32_t r0 = 0; ok && r0 < count; r0 += SUB) {
+        const uint32_t n = count - r0 < SUB ? count - r0 : SUB;
+        ds4_gpu_tensor *hv = ds4_gpu_tensor_view(b->heads, (uint64_t)r0 * NG * GD * 4u, (uint64_t)n * NG * GD * 4u);
+        ds4_gpu_tensor *lv = ds4_gpu_tensor_view(b->low, (uint64_t)r0 * NG * RANK * 4u, (uint64_t)n * NG * RANK * 4u);
+        ds4_gpu_tensor *gh = ds4_gpu_tensor_view(g->group_heads, 0, (uint64_t)n * NG * GD * 4u);
+        ds4_gpu_tensor *gl = ds4_gpu_tensor_view(g->group_low, 0, (uint64_t)n * NG * RANK * 4u);
+        ok = hv && lv && gh && gl && ds4_gpu_dsv41_group_permute(gh, hv, n, NG, GD, false);
+        for (uint32_t gi = 0; ok && gi < NG; gi++) {
+            ds4_gpu_tensor *x = ds4_gpu_tensor_view(gh, (uint64_t)gi * n * GD * 4u, (uint64_t)n * GD * 4u);
+            ds4_gpu_tensor *y = ds4_gpu_tensor_view(gl, (uint64_t)gi * n * RANK * 4u, (uint64_t)n * RANK * 4u);
+            ok = x && y && metal_graph_matmul_dense_quant_abs(y, m, l->attn_output_a,
+                     l->attn_output_a->abs_offset + (uint64_t)gi * RANK * row_bytes, GD, RANK, x, n);
+            ds4_gpu_tensor_free(x); ds4_gpu_tensor_free(y);
+        }
+        ok = ok && ds4_gpu_dsv41_group_permute(lv, gl, n, NG, RANK, true) &&
+             ds4_gpu_dsv41_quantize(lv, NG * RANK, n, DS4_V41_BF16);
+        ds4_gpu_tensor_free(hv); ds4_gpu_tensor_free(lv); ds4_gpu_tensor_free(gh); ds4_gpu_tensor_free(gl);
+    }
+    return ok;
+}
 static bool ds41_attention_output_batch(ds41_gpu_graph *g, const ds4_model *m,
                                         const ds4_layer_weights *l, uint32_t count) {
     ds41_prefill_row *b = &g->batch;
@@ -45826,10 +45867,15 @@ static bool ds41_graph_prefill_sweep(ds41_gpu_graph *g, const ds4_model *m,
                         g->batch.heads, count) &&
                         ds4_gpu_dsv41_quantize(g->batch.block, DS4_N_EMBD, count, DS4_V41_BF16);
                 } else if (ok) {
-                    for (uint32_t t = 0; ok && t < count; t++) {
-                        row.heads = g->rows_view[t].heads;
-                        row.low = g->rows_view[t].low;
-                        ok = ds41_attention_low(&row, m, l, -1, false);
+                    ok = ds41_attention_low_dense_batch(g, m, l, count);
+                    if (!ok) {
+                        /* per-row fallback (also the reference for the batched path) */
+                        ok = true;
+                        for (uint32_t t = 0; ok && t < count; t++) {
+                            row.heads = g->rows_view[t].heads;
+                            row.low = g->rows_view[t].low;
+                            ok = ds41_attention_low(&row, m, l, -1, false);
+                        }
                     }
                     if (ok) ok = ds41_matmul_batch(g->batch.block, m, l->attn_output_b,
                                                    g->batch.low, count, true);

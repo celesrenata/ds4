@@ -51418,6 +51418,32 @@ int ds4_gpu_dsv41_matmul_f32_rows(ds4_gpu_tensor *out, const void *model_map, ui
     }
 }
 
+int ds4_gpu_dsv41_group_permute(ds4_gpu_tensor *dst, const ds4_gpu_tensor *src,
+                                uint32_t rows, uint32_t groups, uint32_t width, bool inverse) {
+    const uint64_t count = (uint64_t)rows * groups * width;
+    if (!rows || !groups || !width || width % 4u || dst == src ||
+        !dsv41_tensor_has_floats(dst, count) || !dsv41_tensor_has_floats(src, count) ||
+        ds4_gpu_tensor_offset(dst) % 16u || ds4_gpu_tensor_offset(src) % 16u) return 0;
+    if (!g_initialized && !ds4_gpu_init()) return 0;
+    @autoreleasepool {
+        id<MTLComputePipelineState> pipeline = ds4_gpu_get_pipeline("kernel_dsv41_group_permute");
+        if (!pipeline) return 0;
+        const uint32_t args[4] = {rows, groups, width, inverse ? 1u : 0u};
+        int owned = 0;
+        id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
+        id<MTLComputeCommandEncoder> enc = cb ? ds4_gpu_compute_encoder(cb) : nil;
+        if (!enc) return 0;
+        [enc setComputePipelineState:pipeline];
+        [enc setBytes:args length:sizeof(args) atIndex:0];
+        [enc setBuffer:ds4_gpu_tensor_buffer(src) offset:ds4_gpu_tensor_offset(src) atIndex:1];
+        [enc setBuffer:ds4_gpu_tensor_buffer(dst) offset:ds4_gpu_tensor_offset(dst) atIndex:2];
+        const uint32_t w4 = width / 4u;
+        const NSUInteger tx = w4 < 256u ? w4 : 256u;
+        [enc dispatchThreads:MTLSizeMake(w4, rows, groups) threadsPerThreadgroup:MTLSizeMake(tx, 1, 1)];
+        ds4_gpu_end_compute_encoder(cb, enc);
+        return ds4_gpu_finish_command_buffer(cb, owned, "V4.1 group permute");
+    }
+}
 int ds4_gpu_dsv41_quantize(ds4_gpu_tensor *x, uint32_t width, uint32_t rows,
                           ds4_v41_activation_format format) {
     const uint32_t block = format == DS4_V41_FP4_E4M3 ? 16u : 32u;
