@@ -43415,6 +43415,16 @@ static bool ds41_attention_low(ds41_gpu_graph *g, const ds4_model *m,
     if (!tensor_nbytes(l->attn_output_a->type, 4096, &output_row)) return false;
     const uint64_t offset = l->attn_output_a->abs_offset + (uint64_t)group0 * 1024u * output_row;
     const bool compressed = rope_il >= 0 && ds4_layer_compress_ratio((uint32_t)rope_il) != 0;
+    if (l->attn_output_a->type != DS4_TENSOR_Q8_0) {
+        /* GSQ-RCO Coder (Q5_K): inverse rope with BF16 heads as the Q8 path,
+         * then one dense-quant projection per output group. */
+        if (!transformed && rope_il >= 0 &&
+            !ds4_gpu_dsv41_rope_bf16(g->heads, DS4_N_HEAD_DIM, groups * 8u, 1, g->pos, compressed, true))
+            return false;
+        return metal_graph_attention_output_dense_quant_low(g->low, NULL, m, l->attn_output_a,
+                   4096, DS4_N_LORA_O, group0, groups, g->heads) &&
+               ds41_bf16(g->low, groups * DS4_N_LORA_O);
+    }
 #ifdef __APPLE__
     if (transformed) {
         if (!ds4_gpu_dsv41_attention_low_plain(g->low, m->map, m->size, offset, 4096, 1024, groups, g->heads))
@@ -43494,6 +43504,8 @@ static bool ds41_attention_low_batch(ds41_gpu_graph *g, const ds4_model *m,
 static bool ds41_attention_output_batch(ds41_gpu_graph *g, const ds4_model *m,
                                         const ds4_layer_weights *l, uint32_t count) {
     ds41_prefill_row *b = &g->batch;
+    if (l->attn_output_a->type != DS4_TENSOR_Q8_0 || l->attn_output_b->type != DS4_TENSOR_Q8_0)
+        return false; /* callers take the per-row path for non-Q8 projections */
     return ds41_attention_low_batch(g, m, l, count) &&
         ds4_gpu_matmul_q8_0_bf16io_tensor(b->block, m->map, m->size, l->attn_output_b->abs_offset,
             l->attn_output_b->dim[0], l->attn_output_b->dim[1], b->low, count) != 0;
