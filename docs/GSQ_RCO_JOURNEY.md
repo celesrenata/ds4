@@ -218,3 +218,12 @@ Step 2, DSpark verify (2-8 rows):
 Step 3, lossless Q5_K repack (lane-packed block: meta | per-lane qs | qh, same 176 bytes):
 - `kernel_ds4_q5p_K_mv_f32` on repacked synthetic weights gave identical checksums but no bandwidth gain. Cold GB/s, current vs packed: q_b 408-415 vs 379-415, out_b 488-502 vs 465-482, shared gate 387-415 vs 406-421, shared down 362-375 vs 324-357, head 548-552 vs 545-548.
 - The load instruction count within a block is not the limit. The head (129280 rows) already reaches 548 GB/s; the 5-12 MB matrices lose to per-dispatch ramp-up and drain. Not plumbed into the engine; the experiment was reverted.
+Step 4, IQ1_M activation lookup tables for expert K1 (gate+up):
+- Factorized base-3 tables: each IQ1_M grid entry maps to two 4-weight codes (0..80) through a 2048-entry code table generated from the grid. Per 256-column block a threadgroup builds the 81 ternary dot products for each of the 64 four-activation chunks (20.7 KB of threadgroup memory), shared by gate, up and 64-576 rows. A second kernel reduces the 20 column-block partials and applies SwiGLU.
+- Correct: batch and mixed-routing errors about 1.2-1.5e-6.
+- Slower: IQ1_M layer 0.181 ms at every row-reuse setting (64, 256, 576 rows per table) vs 0.159-0.174 ms for the vectorized kernel. The cost is in the divergent table lookups and the partial round trip, not the table build. Not kept; the experiment was reverted.
+Outcome of the outside-review list:
+- (1) Routing replay and time budget: kept as tooling.
+- (2) Matrix-unit verify: cooperative Q5_K, grid compaction and the one-token grouped path are kept (DSpark 26 -> 36-38 tok/s over this work), but DSpark still trails plain decode by about 10%.
+- (3) The Q5_K repack and (4) the IQ1_M lookup tables measured no gain.
+- Plain decode is unchanged by this round at about 39-42 tok/s. Its time is in Q5_K (about 47%) and the experts (about 33%), both near the limits of their current access patterns for these matrix sizes.
