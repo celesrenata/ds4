@@ -204,3 +204,17 @@ Where the rest goes (about 26 ms at 2.9K context vs the 14 ms floor): Q5_K now r
   - Everything skipped: 1.56 ms (CPU, sampling, gaps)
   - Skipping hc_expand4 aborts the run (not measured).
 - The weakest stage per byte is K2, the expert down projection, followed by K1. Q5_K holds the largest absolute share.
+## 2025-11-28 Outside-review follow-up: DSpark verify on the matrix units, Q5_K repack
+Step 2, DSpark verify (2-8 rows):
+- TensorOps tiles for Q5_K (`kernel_mul_mm_q5_K_f32_nax_direct_rhs_n8/_n16`). Time is flat in the row count but limited by out_dim/64 threadgroups, so the tiles win only on wide outputs.
+- Register-dequant cooperative-tensor kernel (`kernel_ds4_q5_K_coop_mt`). `speed-bench/coop_layout_probe` shows each lane holds runs of 4 consecutive K for fixed rows, so one `qs` word and one `qh` word decode straight into the right-input cooperative tensor with no threadgroup staging. KS=4 splits K over the 4 simdgroups of a threadgroup and reduces through threadgroup memory.
+  - At 6 rows vs the previous default: 5120x2304 0.077 -> 0.036 ms, 8192x5120 0.157 -> 0.107, q_b 0.105 -> 0.090, head 1.585 -> 1.418.
+  - Default for 4-8 rows, off under --quality. Relative RMS is 1.7-3.1e-4 (half weights, as prefill).
+- Grouped verify MoE: active-expert grid compaction (rows*6 grid slices instead of 192; bit-identical, +0.9%) and a one-token path for experts with a single routed token (+2.1%). A new mixed-routing case in `test_metal_coder_experts` covers it; a mutation fails it.
+- DSpark now: 36-38 tok/s against plain 39-42 tok/s in alternating runs (it was 26 at the start of this work). It stays off.
+  - Stats on the 2.9K prompt: about 1 draft proposed per cycle (confidence 0.6), so verify is mostly 2-3 rows. A verify cycle costs about 63 ms for about 2.5 committed tokens.
+  - Synced 2-row step: hc+proj 16, attn+out 22, moe 29 (+16 tail), head 1 ms.
+  - The remaining cost is per-row work in the verify graph (attention, HC, MoE dispatch structure), not weight reads.
+Step 3, lossless Q5_K repack (lane-packed block: meta | per-lane qs | qh, same 176 bytes):
+- `kernel_ds4_q5p_K_mv_f32` on repacked synthetic weights gave identical checksums but no bandwidth gain. Cold GB/s, current vs packed: q_b 408-415 vs 379-415, out_b 488-502 vs 465-482, shared gate 387-415 vs 406-421, shared down 362-375 vs 324-357, head 548-552 vs 545-548.
+- The load instruction count within a block is not the limit. The head (129280 rows) already reaches 548 GB/s; the 5-12 MB matrices lose to per-dispatch ramp-up and drain. Not plumbed into the engine; the experiment was reverted.
