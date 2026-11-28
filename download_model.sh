@@ -16,6 +16,17 @@ DS41_VISION_FILE="DeepSeek-V4.1-Flash-Vision.gguf"
 DS41_Q1_FILE="DeepSeek-V4.1-Flash-1017-Q1.gguf"
 DS41_Q1_DONOR_REPO="unsloth/DeepSeek-V4.1-Flash-1017-GGUF"
 DS41_Q1_DONOR_BASE="UD-IQ1_S/DeepSeek-V4.1-Flash-1017-UD-IQ1_S"
+CODER_REPO="ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF"
+CODER_REV="54229d38d588a66d1c6cff08af7b281b9326c656"
+CODER_PFX="IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS"
+CODER_ENGRAM="DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"
+# name|bytes at the pinned revision
+CODER_FILES="${CODER_PFX}-00001-of-00006.gguf|5780704
+${CODER_PFX}-00002-of-00006.gguf|19776064960
+${CODER_PFX}-00003-of-00006.gguf|19939989696
+${CODER_PFX}-00004-of-00006.gguf|19682533472
+${CODER_PFX}-00005-of-00006.gguf|12719198624
+${CODER_ENGRAM}|110595290816"
 DS4F_Q2_FILE="DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf"
 DS4F_Q4_FILE="DeepSeek-V4-Flash-Q4KExperts-F16HC-F16Compressor-F16Indexer-Q8Attn-Q8Shared-Q8Out-chat-v2-imatrix-0731.gguf"
 DS4F_MXFP4_FILE="DeepSeek-V4-Flash-MXFP4Experts-F16HC-F16Compressor-F16Indexer-Q8Attn-Q8Shared-Q8Out-chat-v2-mxfp4-0731.gguf"
@@ -68,6 +79,7 @@ Usage:
   ./download_model.sh ds4f-vision-encoder [--token TOKEN]
   ./download_model.sh ds4f-vision-dspark [--token TOKEN]
   ./download_model.sh ds41f-q1 [--token TOKEN]
+  ./download_model.sh ds41f-gsq-rco-coder [--token TOKEN] [--dir DIR]
   ./download_model.sh ds41f-q2 [--token TOKEN]
   ./download_model.sh ds41f-q4 [--token TOKEN]
   ./download_model.sh ds41f-mxfp4 [--token TOKEN]
@@ -134,6 +146,11 @@ Targets:
        Matching DSpark speculative decoding support for Vision Experimental,
        about 5.6 GiB. It is not compatible with the 0731 language checkpoint.
 
+  ds41f-gsq-rco-coder
+       ISTA-DASLab GSQ-RCO Coder (192 experts, 72.1 GB backbone in shards
+       1-5 plus the 110.6 GB IQ4_NL Engram file, 182.7 GB total), pinned to
+       one revision. Resumable; skips files of the right size; never touches
+       ./ds4flash.gguf. Files go to ./deepseek-1017-coder or --dir DIR.
   ds41f-q1
        DeepSeek V4.1 Flash 1017 Q1 for one 128 GB Mac. Not a direct download:
        builds from Unsloth's UD-IQ1_S (shards 2-4 plus imatrix, about 123 GB)
@@ -308,6 +325,10 @@ case "$MODEL" in
         FORCE_HF_DOWNLOAD=1
         LINK_MODEL=0
         ;;
+    ds41f-gsq-rco-coder)
+        MODEL=ds41f-gsq-rco-coder
+        CODER_DIR=./deepseek-1017-coder
+        ;;
     ds41f-q1)
         MODEL=ds41f-q1
         MODEL_FILE=$DS41_Q1_FILE
@@ -434,6 +455,11 @@ while [ $# -gt 0 ]; do
             fi
             TOKEN=$1
             ;;
+        --dir)
+            shift
+            [ $# -gt 0 ] || { echo "Missing value after --dir" >&2; exit 1; }
+            CODER_DIR=$1
+            ;;
         *)
             echo "Unknown option: $1" >&2
             exit 1
@@ -446,6 +472,47 @@ if [ -z "$TOKEN" ] && [ -s "$HOME/.cache/huggingface/token" ]; then
     TOKEN=$(cat "$HOME/.cache/huggingface/token")
 fi
 
+# ds41f-gsq-rco-coder: pinned multi-file download with size verification.
+if [ "$MODEL" = "ds41f-gsq-rco-coder" ]; then
+    mkdir -p "$CODER_DIR/IQ2_XXS"
+    need=0
+    for e in $(printf '%s\n' "$CODER_FILES" | tr ' ' '#'); do
+        f=$(printf '%s' "$e" | tr '#' ' ' | cut -d'|' -f1)
+        sz=$(printf '%s' "$e" | cut -d'|' -f2)
+        have=0; [ -f "$CODER_DIR/$f" ] && have=$(wc -c < "$CODER_DIR/$f" | tr -d ' ')
+        [ "$have" -lt "$sz" ] && need=$((need + sz - have))
+    done
+    avail=$(df -k "$CODER_DIR" | awk 'NR==2{print $4*1024}')
+    margin=$((20 * 1024 * 1024 * 1024))
+    if [ "$avail" -lt $((need + margin)) ]; then
+        echo "Not enough disk space: need $need bytes plus 20 GiB reserve, have $avail." >&2
+        exit 1
+    fi
+    for e in $(printf '%s\n' "$CODER_FILES" | tr ' ' '#'); do
+        f=$(printf '%s' "$e" | tr '#' ' ' | cut -d'|' -f1)
+        sz=$(printf '%s' "$e" | cut -d'|' -f2)
+        have=0; [ -f "$CODER_DIR/$f" ] && have=$(wc -c < "$CODER_DIR/$f" | tr -d ' ')
+        if [ "$have" -eq "$sz" ]; then echo "ok (present): $f"; continue; fi
+        if [ "$have" -gt "$sz" ]; then
+            echo "$f is larger than expected ($have > $sz); refusing to overwrite." >&2
+            exit 1
+        fi
+        url="https://huggingface.co/$CODER_REPO/resolve/$CODER_REV/$f"
+        echo "downloading $f ($have of $sz bytes present)"
+        if [ -n "$TOKEN" ]; then
+            curl -fL --progress-meter -C - -H "Authorization: Bearer $TOKEN" -o "$CODER_DIR/$f" "$url"
+        else
+            curl -fL --progress-meter -C - -o "$CODER_DIR/$f" "$url"
+        fi
+        have=$(wc -c < "$CODER_DIR/$f" | tr -d ' ')
+        if [ "$have" -ne "$sz" ]; then
+            echo "size mismatch for $f: $have != $sz" >&2
+            exit 1
+        fi
+    done
+    echo "Coder checkpoint ready in $CODER_DIR (first shard: IQ2_XXS/...-00001-of-00006.gguf)"
+    exit 0
+fi
 needs_hf_download() {
     if [ "${FORCE_HF_DOWNLOAD:-0}" -eq 1 ]; then
         return 0
