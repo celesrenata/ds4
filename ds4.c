@@ -3031,6 +3031,15 @@ typedef struct ds4_model {
 
     int ngram_fd;
     const ds4_tensor *ngram_tensor;
+
+    /* Composite manifest (gguf-tools/deepseek41_coder_manifest.py): the
+     * header file and backbone shards are MAP_FIXED into one region; the one
+     * disk-only piece (Engram) is read by path.  fd stays the header file, so
+     * fd-based SSD streaming must refuse composite models. */
+    bool composite;
+    char *disk_path;
+    uint64_t composite_region; /* reserved, mapped bytes == size after open */
+    uint64_t disk_virt, disk_file_offset, disk_length;
 } ds4_model;
 
 static uint64_t scalar_value_size(uint32_t type) {
@@ -3257,6 +3266,7 @@ static void model_close(ds4_model *m) {
     if (m->ngram_tensor && m->ngram_fd >= 0) close(m->ngram_fd);
     free(m->kv);
     free(m->tensors);
+    free(m->disk_path);
     if (m->map) munmap((void *)m->map, (size_t)m->size);
     if (m->fd >= 0) close(m->fd);
     memset(m, 0, sizeof(*m));
@@ -3383,12 +3393,41 @@ static void parse_tensors(ds4_model *m, ds4_cursor *c) {
 /* Engram is deliberately outside the weight mapping, not merely absent from
  * a residency list. Startup warming and any future weight-view code must not
  * turn its 189 GiB of random-access rows into a resident model allocation. */
+static bool model_disk_location(const ds4_model *m, const ds4_tensor *t,
+                                const char **path, uint64_t *offset);
 static void model_unmap_engram(ds4_model *m) {
     ds4_str arch = {0}, encoding = {0};
     if (!model_get_string(m, "general.architecture", &arch) ||
         !ds4_streq(arch, "deepseek41")) return;
-    if (!model_get_string(m, "deepseek41.engram.encoding", &encoding) ||
-        !ds4_streq(encoding, "e4m3_e8m0_32_row264"))
+    if (!model_get_string(m, "deepseek41.engram.encoding", &encoding))
+        ds4_die("unsupported V4.1 Engram row encoding");
+    if (ds4_streq(encoding, "iq4_nl_row144")) {
+        /* GSQ-RCO Coder: tables live in the composite's unmapped Engram file. */
+        if (!m->composite) ds4_die("IQ4_NL Engram requires a composite manifest");
+        uint32_t found = 0;
+        m->max_tensor_bytes = 0;
+        for (uint64_t i = 0; i < m->n_tensors; i++) {
+            const ds4_tensor *t = &m->tensors[i];
+            const bool table = ds4_streq(t->name, "blk.1.engram_embd.weight") ||
+                               ds4_streq(t->name, "blk.14.engram_embd.weight");
+            const char *dp;
+            uint64_t doff;
+            if (table) {
+                if (t->type != 20 || t->ndim != 2 || t->dim[0] != DS4_ENGRAM_DIM ||
+                    !t->dim[1] || t->dim[1] > UINT32_MAX || !model_disk_location(m, t, &dp, &doff))
+                    ds4_die("invalid V4.1 IQ4_NL Engram tensor");
+                found++;
+            } else {
+                if (!t->bytes) ds4_die("unsupported V4.1 resident tensor type");
+                if (t->abs_offset + t->bytes > m->size)
+                    ds4_die("V4.1 resident tensor lies outside the composite mapping");
+                if (t->bytes > m->max_tensor_bytes) m->max_tensor_bytes = t->bytes;
+            }
+        }
+        if (found != 2) ds4_die("V4.1 GGUF is missing Engram tables");
+        return;
+    }
+    if (!ds4_streq(encoding, "e4m3_e8m0_32_row264"))
         ds4_die("unsupported V4.1 Engram row encoding");
     const ds4_tensor *tables[2] = {NULL, NULL};
     uint64_t resident_end = m->tensor_data_pos;
@@ -3481,6 +3520,114 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
  * MTLBuffers; CPU uses a private read-only mapping to avoid Darwin VM stress.
  * Tokenizer-only callers pass prefetch_cpu=false so inspecting tokens never
  * walks the huge tensor payload. */
+enum { DS4_COMPOSITE_MAX = 16 };
+static void composite_read_u64s(const ds4_model *m, const char *key, uint32_t type,
+                                uint64_t *out, uint64_t n) {
+    ds4_array_ref a;
+    if (!model_get_array(m, key, &a) || a.type != type || a.len != n)
+        ds4_die("composite manifest: bad or missing array");
+    ds4_cursor c = cursor_at(m, a.data_pos);
+    for (uint64_t i = 0; i < n; i++) {
+        if (type == GGUF_VALUE_UINT64) {
+            if (!cursor_u64(&c, &out[i])) ds4_die(c.error);
+        } else {
+            uint32_t v;
+            if (!cursor_u32(&c, &v)) ds4_die(c.error);
+            out[i] = v;
+        }
+    }
+}
+/* Replace the header-only mapping with the composite region.  Every piece is
+ * checked (size, page alignment, order, bounds) before anything is mapped;
+ * any failure is fatal: a partial composite must never run. */
+static void model_open_composite(ds4_model *m, const char *path, int mmap_flags) {
+    uint32_t version = 0;
+    if (!model_get_u32(m, "ds4.composite.version", &version) || version != 1)
+        ds4_die("composite manifest: unsupported version");
+    ds4_array_ref files;
+    if (!model_get_array(m, "ds4.composite.files", &files) || files.type != GGUF_VALUE_STRING ||
+        !files.len || files.len > DS4_COMPOSITE_MAX)
+        ds4_die("composite manifest: bad file list");
+    const uint64_t n = files.len;
+    uint64_t foff[DS4_COMPOSITE_MAX], voff[DS4_COMPOSITE_MAX], len[DS4_COMPOSITE_MAX],
+             fsize[DS4_COMPOSITE_MAX], mapped[DS4_COMPOSITE_MAX];
+    composite_read_u64s(m, "ds4.composite.file_offset", GGUF_VALUE_UINT64, foff, n);
+    composite_read_u64s(m, "ds4.composite.virt_offset", GGUF_VALUE_UINT64, voff, n);
+    composite_read_u64s(m, "ds4.composite.length", GGUF_VALUE_UINT64, len, n);
+    composite_read_u64s(m, "ds4.composite.file_size", GGUF_VALUE_UINT64, fsize, n);
+    composite_read_u64s(m, "ds4.composite.mapped", GGUF_VALUE_UINT32, mapped, n);
+    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash) *slash = 0; else snprintf(dir, sizeof(dir), ".");
+    static char paths[DS4_COMPOSITE_MAX][PATH_MAX];
+    ds4_cursor c = cursor_at(m, files.data_pos);
+    uint64_t prev_end = m->size, region = 0;
+    int disk = -1;
+    for (uint64_t i = 0; i < n; i++) {
+        ds4_str rel;
+        if (!cursor_string(&c, &rel) || !rel.len || rel.len >= PATH_MAX / 2)
+            ds4_die("composite manifest: bad file name");
+        if (rel.ptr[0] == '/') snprintf(paths[i], PATH_MAX, "%.*s", (int)rel.len, rel.ptr);
+        else snprintf(paths[i], PATH_MAX, "%s/%.*s", dir, (int)rel.len, rel.ptr);
+        struct stat st;
+        if (stat(paths[i], &st) != 0) ds4_die_errno("composite manifest: cannot stat piece", paths[i]);
+        if ((uint64_t)st.st_size != fsize[i]) ds4_die("composite manifest: piece size differs from manifest");
+        if (foff[i] % page || voff[i] % page || voff[i] < prev_end || !len[i] ||
+            foff[i] > fsize[i] || len[i] > fsize[i] - foff[i] || voff[i] > UINT64_MAX - len[i] - page)
+            ds4_die("composite manifest: invalid piece layout");
+        prev_end = voff[i] + len[i];
+        if (mapped[i]) {
+            if (disk >= 0) ds4_die("composite manifest: mapped piece after disk-only piece");
+            region = (prev_end + page - 1) / page * page;
+        } else {
+            if (disk >= 0) ds4_die("composite manifest: more than one disk-only piece");
+            disk = (int)i;
+        }
+    }
+    if (!region || region > SIZE_MAX) ds4_die("composite manifest: nothing to map");
+    uint8_t *base = mmap(NULL, (size_t)region, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (base == MAP_FAILED) ds4_die_errno("cannot reserve composite model region", path);
+    if (mmap(base, (size_t)m->size, PROT_READ, mmap_flags | MAP_FIXED, m->fd, 0) == MAP_FAILED)
+        ds4_die_errno("cannot map composite manifest", path);
+    for (uint64_t i = 0; i < n; i++) {
+        if (!mapped[i]) continue;
+        int fd = open(paths[i], O_RDONLY);
+        if (fd < 0) ds4_die_errno("cannot open composite piece", paths[i]);
+        if (mmap(base + voff[i], (size_t)len[i], PROT_READ, mmap_flags | MAP_FIXED,
+                 fd, (off_t)foff[i]) == MAP_FAILED)
+            ds4_die_errno("cannot map composite piece", paths[i]);
+        close(fd); /* the mapping keeps the file referenced */
+    }
+    munmap((void *)m->map, (size_t)m->size);
+    free(m->kv);
+    m->kv = NULL;
+    m->map = base;
+    m->composite = true;
+    m->composite_region = region;
+    if (disk >= 0) {
+        m->disk_path = strdup(paths[disk]);
+        if (!m->disk_path) ds4_die("out of memory");
+        m->disk_virt = voff[disk];
+        m->disk_file_offset = foff[disk];
+        m->disk_length = len[disk];
+    }
+    /* Tensor bounds are checked against the whole virtual space; the caller
+     * restores the mapped size once the directory is parsed. */
+    m->size = disk >= 0 ? voff[disk] + len[disk] : region;
+    m->file_size = m->size;
+}
+/* Translate a tensor that lives in the composite's disk-only piece. */
+static bool model_disk_location(const ds4_model *m, const ds4_tensor *t,
+                                const char **path, uint64_t *offset) {
+    if (!m->composite || !m->disk_path || t->abs_offset < m->disk_virt ||
+        t->bytes > m->disk_length || t->abs_offset - m->disk_virt > m->disk_length - t->bytes)
+        return false;
+    *path = m->disk_path;
+    *offset = m->disk_file_offset + (t->abs_offset - m->disk_virt);
+    return true;
+}
 static void model_open(ds4_model *m, const char *path, bool metal_mapping,
                        bool prefetch_cpu) {
     memset(m, 0, sizeof(*m));
@@ -3526,7 +3673,24 @@ static void model_open(ds4_model *m, const char *path, bool metal_mapping,
     if (m->version != 3) ds4_die("only GGUF v3 is supported");
 
     parse_metadata(m, &c);
-    parse_tensors(m, &c);
+    if (model_find_kv(m, "ds4.composite.version")) {
+        const uint64_t header_size = m->size;
+        model_open_composite(m, path, mmap_flags);
+        /* Re-parse: the metadata now lives in the composite region. */
+        c = cursor_at(m, 0);
+        c.size = header_size;
+        uint32_t magic2 = 0;
+        if (!cursor_u32(&c, &magic2) || !cursor_u32(&c, &m->version) ||
+            !cursor_u64(&c, &m->n_tensors) || !cursor_u64(&c, &m->n_kv))
+            ds4_die(c.error);
+        parse_metadata(m, &c);
+        parse_tensors(m, &c);
+        /* Only [0, mapped end) is addressable; disk-only tensors lie beyond. */
+        m->size = m->composite_region;
+        m->file_size = m->size;
+    } else {
+        parse_tensors(m, &c);
+    }
     model_unmap_engram(m);
     model_unmap_qwen_ngrams(m, path);
 
@@ -3808,7 +3972,7 @@ static void model_summary(const ds4_model *m) {
         params += m->tensors[i].elements;
         /* Each validated disk-only Engram row contains 256 weights and eight
          * scale bytes. Scales count toward storage, not model parameters. */
-        if (v41 && m->tensors[i].abs_offset >= m->size)
+        if (v41 && m->tensors[i].abs_offset >= m->size && m->tensors[i].type == DS4_TENSOR_I8)
             params -= m->tensors[i].dim[1] * (DS4_ENGRAM_ROW_BYTES - DS4_ENGRAM_DIM);
     }
 
@@ -7564,8 +7728,18 @@ static void config_expect_u32_array(const ds4_model *m, const char *key,
     }
 }
 
+static bool ds4_model_is_gsq_rco_coder(const ds4_model *m) {
+    ds4_str v = {0};
+    return model_get_string(m, "ds4.variant", &v) && ds4_streq(v, "gsq-rco-coder");
+}
 static void config_validate_deepseek41_model(const ds4_model *m) {
     g_ds4_shape = DS4_SHAPE_FLASH41;
+    const bool coder = ds4_model_is_gsq_rco_coder(m);
+    if (coder) {
+        /* ISTA GSQ-RCO Coder: 192 of 384 routed experts kept, router compacted. */
+        g_ds4_shape.name = "DeepSeek V4.1 Flash 1017 GSQ-RCO Coder";
+        g_ds4_shape.n_expert = 192;
+    }
     memset(g_ds4_compress_ratios, 0, sizeof(g_ds4_compress_ratios));
     for (uint32_t il = 0; il < DS4_N_LAYER; il++)
         g_ds4_compress_ratios[il] = ds4_expected_layer_compress_ratio(il);
@@ -7610,13 +7784,20 @@ static void config_validate_deepseek41_model(const ds4_model *m) {
         {"deepseek41.scoring_func", "sqrtsoftplus"},
         {"deepseek41.hidden_act", "silu"},
         {"deepseek41.topk_method", "noaux_tc"},
-        {"deepseek41.engram.encoding", "e4m3_e8m0_32_row264"},
     };
     for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); i++) {
         ds4_str got = {0};
         if (!model_get_string(m, strings[i].key, &got) ||
             !ds4_streq(got, strings[i].value)) {
             fprintf(stderr, "ds4: unsupported %s\n", strings[i].key);
+            exit(1);
+        }
+    }
+    {
+        ds4_str enc = {0};
+        const char *want = coder ? "iq4_nl_row144" : "e4m3_e8m0_32_row264";
+        if (!model_get_string(m, "deepseek41.engram.encoding", &enc) || !ds4_streq(enc, want)) {
+            fprintf(stderr, "ds4: unsupported deepseek41.engram.encoding\n");
             exit(1);
         }
     }
@@ -7632,7 +7813,8 @@ static void config_validate_deepseek41_model(const ds4_model *m) {
                             DS4_N_LAYER);
     for (uint32_t i = 0; i < 2; i++) {
         ds4_tensor *t = required_tensorf(m, "blk.%u.engram_embd.weight", engram[i]);
-        tensor_expect_layout(t, DS4_TENSOR_I8, 2, 264, rows[i], 0);
+        if (coder) tensor_expect_layout(t, 20, 2, DS4_ENGRAM_DIM, rows[i], 0);
+        else tensor_expect_layout(t, DS4_TENSOR_I8, 2, 264, rows[i], 0);
         if (t->abs_offset < m->size) ds4_die("Engram table is still mapped");
     }
 }
@@ -42606,6 +42788,7 @@ static void ds41_engram_warm(const ds4_model *m, const char *path, uint64_t grap
     static bool tried;
     if (tried || getenv("DS4_DISABLE_V41_ENGRAM_WARM")) return;
     tried = true;
+    if (m->composite) return; /* TODO(coder): warm by disk location if it ever fits */
     const ds4_tensor *first = required_tensorf(m, "blk.%u.engram_embd.weight", 1u);
     const ds4_tensor *last = required_tensorf(m, "blk.%u.engram_embd.weight", 14u);
     const uint64_t begin = first->abs_offset < last->abs_offset ? first->abs_offset : last->abs_offset;
@@ -42666,11 +42849,19 @@ static DS4_MAYBE_UNUSED bool ds41_graph_alloc(ds41_gpu_graph *g, const ds4_model
     for (uint32_t i = 0; i < 2; i++) {
         const uint32_t il = i ? 14u : 1u;
         const ds4_tensor *table = required_tensorf(m, "blk.%u.engram_embd.weight", il);
-        if (!ds4_engram_table_open(&g->table[i], path, table->abs_offset, g->engram.rows[i])) goto fail;
-        struct stat weights_stat, rows_stat;
-        if (fstat(m->fd, &weights_stat) || fstat(g->table[i].fd, &rows_stat) ||
-            weights_stat.st_dev != rows_stat.st_dev || weights_stat.st_ino != rows_stat.st_ino)
-            goto fail;
+        if (m->composite) {
+            const char *dp;
+            uint64_t doff;
+            if (table->type != 20 || !model_disk_location(m, table, &dp, &doff) ||
+                !ds4_engram_table_open_format(&g->table[i], dp, doff, g->engram.rows[i],
+                                              DS4_ENGRAM_ROW_IQ4_NL)) goto fail;
+        } else {
+            if (!ds4_engram_table_open(&g->table[i], path, table->abs_offset, g->engram.rows[i])) goto fail;
+            struct stat weights_stat, rows_stat;
+            if (fstat(m->fd, &weights_stat) || fstat(g->table[i].fd, &rows_stat) ||
+                weights_stat.st_dev != rows_stat.st_dev || weights_stat.st_ino != rows_stat.st_ino)
+                goto fail;
+        }
         const uint64_t bytes = (uint64_t)DS4_N_EMBD * DS4_N_HC * 4;
         g->engram_q_norm[i] = ds4_gpu_tensor_alloc(bytes);
         g->engram_k_norm[i] = ds4_gpu_tensor_alloc(bytes);
