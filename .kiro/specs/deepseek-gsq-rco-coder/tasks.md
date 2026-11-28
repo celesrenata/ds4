@@ -2,13 +2,13 @@
 
 - [x] T0 Provenance audit and worktree (R-all). Done: see docs/GSQ_RCO_JOURNEY.md.
 - [x] T1 Read published metadata and file list (R2, design 1). Done.
-- [ ] T2 Add `ds41f-gsq-rco-coder` to `download_model.sh` with pinned revision, resume, size checks, space check. Test: dry-run on existing partial dir. (R1)
-- [ ] T3 Download shards 2-5 and Engram (about 183 GB); write `gguf-tools/deepseek41_inspect_coder.py` producing the manifest; record type inventory, router shapes, expert strides, Engram row size. Depends T2. (R2.4, R3.3, R5.1)
+- [x] T2 Add `ds41f-gsq-rco-coder` to `download_model.sh` with pinned revision, resume, size checks, space check. Test: dry-run on existing partial dir. (R1)
+- [x] T3 (inventory in docs/GSQ_RCO_JOURNEY.md; manifest docs/data/coder_manifest.json) Download shards 2-5 and Engram (about 183 GB); write `gguf-tools/deepseek41_inspect_coder.py` producing the manifest; record type inventory, router shapes, expert strides, Engram row size. Depends T2. (R2.4, R3.3, R5.1)
 - [ ] T4 Block-geometry unit tests for every type in the inventory. Depends T3. (R5.2)
 - [ ] T5 Loader: multi-shard open with Engram as shard 6; metadata aliases `deepseek41.ple.*` / `engram.*`. Fail-closed tests with truncated/missing shard. Depends T3. (R2)
-- [ ] T6 Replace `DS4_N_EXPERT` equality with validated variant (192 or 384); regression test on 384 loader. Depends T3. (R3)
+- [ ] T6 Add a 192-expert V4.1 Coder `ds4_shape` variant and selection (DS4_N_EXPERT is already runtime `g_ds4_shape.n_expert`); regression test on 384 loader. Depends T3. (R3)
 - [ ] T7 IQ4_NL Engram reader in `ds4_engram.c` (row layout per T3), 64-bit offset test, rollback test. Depends T5. (R4)
-- [ ] T8 Metal kernels for types in inventory not already supported (CPU reference first, then decode, batched, prefill, routed experts). Depends T3, T4. (R5)
+- [ ] T8 Metal kernels: IQ1_M and IQ2_XS routed-expert paths (decode, batched, prefill) plus Q5_K engram_kv; IQ2_XXS reuse (CPU reference first, then decode, batched, prefill, routed experts). Depends T3, T4. (R5)
 - [ ] T9 First native inference with a trusted reference (llama.cpp build for logits comparison). Depends T5-T8. (R6)
 - [ ] T10 Memory accounting printout and budget refusal. Depends T9. (R7.1)
 - [ ] T11 Baseline Q1 benchmark (needs production model path). Independent; run before comparisons. (R7.4)
