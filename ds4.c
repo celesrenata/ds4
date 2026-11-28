@@ -44680,8 +44680,17 @@ static bool ds41_hc_block_input_rows(ds41_prefill_row *b, const ds4_model *m,
     const ds4_tensor *scale = ffn ? l->hc_ffn_scale : l->hc_attn_scale;
     const ds4_tensor *base = ffn ? l->hc_ffn_base : l->hc_attn_base;
     const ds4_tensor *norm = ffn ? l->ffn_norm : l->attn_norm;
-    return count <= DS4_TP_BATCH_MAX_ROWS && fn->type == DS4_TENSOR_F16 &&
-        !ds41_hc_block_input_off() &&
+    if (count > DS4_TP_BATCH_MAX_ROWS || ds41_hc_block_input_off()) return false;
+    /* GSQ-RCO Coder (F32 mixers): the decode kernel per row, bit-identical to one-token decode,
+     * instead of a 3..6-threadgroup batched F32 matvec. */
+    if (fn->type == DS4_TENSOR_F32)
+        return !getenv("DS4_METAL_DISABLE_V41_HC_INPUT_F32") &&
+            ds4_gpu_dsv41_hc_block_input_rows_f32(b->mix, b->x, b->norm, ffn ? b->ffn_split : b->attn_split,
+                ffn ? b->after_attn : b->residual, pre, m->map, m->size,
+                fn->abs_offset, scale->abs_offset, base->abs_offset, norm->abs_offset,
+                DS4_N_HC * DS4_N_EMBD, 24u, DS4_N_EMBD, DS4_N_HC,
+                DS4_N_HC_SINKHORN_ITER, DS4_HC_EPS, DS4_RMS_EPS, count, pre_stride);
+    return fn->type == DS4_TENSOR_F16 &&
         ds4_gpu_dsv41_hc_block_input_rows(b->mix, b->x, b->norm, ffn ? b->ffn_split : b->attn_split,
             ffn ? b->after_attn : b->residual, pre, m->map, m->size,
             fn->abs_offset, scale->abs_offset, base->abs_offset, norm->abs_offset,
