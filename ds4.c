@@ -65311,6 +65311,7 @@ typedef struct ds4_dspark_spec_stats {
     uint64_t replay_fallbacks;
     uint64_t first_misses;
     uint64_t no_draft;
+    uint64_t pld_cycles;   /* cycles drafted by prompt lookup instead of the drafter */
     uint64_t no_room;
     uint64_t invalid_draft;
     uint64_t draft_len_hist[DS4_DSPARK_MAX_BLOCK_SIZE + 1u];
@@ -78879,7 +78880,7 @@ static void ds4_session_print_dspark_stats(const ds4_session *s) {
             "ds4: DSpark stats cycles=%llu first_tokens=%llu proposed=%llu "
             "accepted_draft=%llu accept_rate=%.2f%% avg_accept=%.3f seed_batches=%llu "
             "full=%llu partial=%llu direct_full=%llu direct_partial=%llu "
-            "replay_fallbacks=%llu miss_first=%llu no_draft=%llu "
+            "replay_fallbacks=%llu miss_first=%llu no_draft=%llu pld_cycles=%llu "
             "no_room=%llu invalid=%llu scheduler_skips=%llu "
             "tail_skips=%llu verifier_unavailable=%llu errors=%llu time_ms propose=%.3f "
             "prop_stage0=%.3f prop_setup=%.3f prop_cache=%.3f "
@@ -78904,6 +78905,7 @@ static void ds4_session_print_dspark_stats(const ds4_session *s) {
             (unsigned long long)st->replay_fallbacks,
             (unsigned long long)st->first_misses,
             (unsigned long long)st->no_draft,
+            (unsigned long long)st->pld_cycles,
             (unsigned long long)st->no_room,
             (unsigned long long)st->invalid_draft,
             (unsigned long long)st->scheduler_skips,
@@ -91090,6 +91092,44 @@ int ds4_test_ds41_verify_tokens(ds4_session *s, const int *tokens, int count,
     return 0;
 }
 #endif
+/* Prompt-lookup drafting: if the session's tokens plus first_token end in an n-gram
+ * (n = DS4_DSPARK_PLD_MIN_N..4, default 4) that occurred earlier within the last
+ * 131072 tokens, propose the tokens that followed its latest occurrence. Free on the
+ * CPU; pays off where output copies context (code edits, repeated spans). */
+static uint32_t ds41_pld_propose(const ds4_session *s, int first_token, int *out, uint32_t kmax) {
+    static int on = -1, nmin = 4, min_run = 24;
+    if (on < 0) {
+        const char *r = getenv("DS4_DSPARK_PLD_MIN_RUN");
+        if (r) min_run = atoi(r) < 4 ? 4 : atoi(r);
+        const char *e = getenv("DS4_DSPARK_PLD");
+        on = !e || strcmp(e, "0") != 0;
+        const char *m = getenv("DS4_DSPARK_PLD_MIN_N");
+        if (m) nmin = atoi(m) < 2 ? 2 : atoi(m) > 4 ? 4 : atoi(m);
+    }
+    const int *v = s->checkpoint.v;
+    const uint32_t len = s->checkpoint.len > 0 ? (uint32_t)s->checkpoint.len : 0u, H = len + 1u;
+    if (!on || !v || kmax == 0 || H < 16u) return 0;
+#define DS41_PLD_AT(i) ((i) < len ? v[(i)] : first_token)
+    const uint32_t lo = H > 131072u ? H - 131072u : 0u;
+    for (uint32_t n = 4; n >= (uint32_t)nmin; n--) {
+        for (uint32_t j = H - n - 1u; j + 1u > lo + 1u; j--) {
+            uint32_t k = 0;
+            while (k < n && DS41_PLD_AT(j + k) == DS41_PLD_AT(H - n + k)) k++;
+            if (k == n) {
+                /* length of the whole matching run behind the suffix: copied spans run long,
+                 * template repeats (JSON keys) run short; only long runs draft */
+                uint32_t run = n;
+                while (run < 64u && j >= run - n + 1u && DS41_PLD_AT(j + n - 1u - run) == DS41_PLD_AT(H - 1u - run)) run++;
+                if (run < (uint32_t)min_run) return 0;
+                uint32_t c = 0;
+                while (c < kmax && j + n + c < H) { out[c] = DS41_PLD_AT(j + n + c); c++; }
+                return c;
+            }
+        }
+    }
+#undef DS41_PLD_AT
+    return 0;
+}
 static int ds41_session_speculate(ds4_session *s, int first_token, int cap, int eos,
         bool ignore_eos, ds4_think_mode think_mode, float temperature, int top_k,
         float top_p, float min_p, uint64_t *rng, int *accepted, char *err, size_t errlen) {
@@ -91126,10 +91166,21 @@ static int ds41_session_speculate(ds4_session *s, int first_token, int cap, int 
     }
     const bool exact = temperature > 0 && e->dspark_exact_sampling;
     const double started = now_sec();
-    if (!ds41_session_draft(s, first_token))
-        goto fail;
     int tokens[DS41_VERIFY_ROWS] = {first_token};
     uint32_t count = 1;
+    /* hybrid: a prompt-lookup draft replaces the neural drafter for this cycle */
+    const uint32_t pld = exact ? 0u : ds41_pld_propose(s, first_token, tokens + 1, (uint32_t)cap - 1u);
+    if (pld) {
+        count = 1u + pld;
+        for (uint32_t i = 1; i < count; i++)
+            if ((ignore_eos && ds4_token_is_stop_for_think_mode(e, tokens[i], think_mode)) || tokens[i] == eos) {
+                count = i + (tokens[i] == eos && !ignore_eos ? 1u : 0u);
+                break;
+            }
+        if (stats) s->dspark_stats.pld_cycles++;
+    } else {
+    if (!ds41_session_draft(s, first_token))
+        goto fail;
     for (; count < (uint32_t)cap; count++) {
         const uint32_t row = count - 1u;
         float confidence;
@@ -91145,6 +91196,7 @@ static int ds41_session_speculate(ds4_session *s, int first_token, int cap, int 
         } else tokens[count] = sample_argmax(qlogits, DS4_N_VOCAB);
         if (ignore_eos && ds4_token_is_stop_for_think_mode(e, tokens[count], think_mode)) break;
         if (tokens[count] == eos) { count++; break; }
+    }
     }
     if (count == 1) {
         if (stats) {

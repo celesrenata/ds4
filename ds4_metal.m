@@ -22316,7 +22316,8 @@ static int ds4_gpu_matmul_quant_impl_tensor(
         if ((weight_type == DS4_METAL_TENSOR_Q5_K || weight_type == DS4_METAL_TENSOR_Q6_K) &&
             n_tok == 1u &&
             (in_dim % 256u) == 0 &&
-            getenv("DS4_METAL_DISABLE_QK_SIMD_MV") == NULL) {
+            getenv("DS4_METAL_DISABLE_QK_SIMD_MV") == NULL &&
+            !(weight_type == DS4_METAL_TENSOR_Q5_K && getenv("DS4_Q5_COOP") && atoi(getenv("DS4_Q5_COOP")) > 0)) {
             const bool q5 = weight_type == DS4_METAL_TENSOR_Q5_K;
             /* Vectorized dense Q5_K (DS4_Q5_MV_NR0 = 2|4|8 rows per simdgroup, 0 = old kernel). */
             static int q5_nr0 = -1;
@@ -22381,7 +22382,7 @@ static int ds4_gpu_matmul_quant_impl_tensor(
             (!g_quality_mode && n_tok >= 4u ? (out_dim >= 16384u ? 1 : 4) :
              !g_quality_mode && n_tok == 3u && out_dim >= 16384u && out_dim <= 65536u &&
              !getenv("DS4_Q5_COOP_NO3") ? 1 : 0);   /* q_b at 3 rows */
-        if (q5_coop_mode && weight_type == DS4_METAL_TENSOR_Q5_K && n_tok >= 2u && n_tok <= 8u &&
+        if (q5_coop_mode && weight_type == DS4_METAL_TENSOR_Q5_K && (n_tok >= 2u || q5_coop >= 0) && n_tok <= 8u &&
             ds4_gpu_mpp_available() && (in_dim % 256u) == 0 && (out_dim % 16u) == 0) {
             const bool ks4 = q5_coop_mode == 4 && (in_dim % 256u) == 0;
             char cname[64];
