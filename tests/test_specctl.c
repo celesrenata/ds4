@@ -35,6 +35,16 @@ int main(void) {
     for (int i = 0; i < 5000; i++) ds4_specctl_note(&c, 40, 1, 1);
     for (int i = 0; i < 600; i++) ds4_specctl_note(&c, 40, 1, 0);
     CHECK(ds4_specctl_prob(&c, 3, 0) < 0.5f, "recent rejections must outweigh old acceptances");
+    /* 8. measured cost table: perfect acceptance takes the widest block; 85% per-position acceptance stops short;
+     * a table with a cliff makes 9-31 rows unattractive against 8 */
+    ds4_specctl_init(&c, 22.2f, 0.0f); ds4_specctl_use_m5max_costs(&c);
+    for (int i = 0; i < 300; i++) ds4_specctl_note(&c, 64, 63, 63);
+    CHECK(ds4_specctl_choose(&c, 64, 63, NULL) == 63, "perfect acceptance should draft the widest block");
+    ds4_specctl_init(&c, 22.2f, 0.0f); ds4_specctl_use_m5max_costs(&c);
+    for (int i = 0; i < 300; i++) ds4_specctl_note(&c, 64, 63, 20);
+    kk = ds4_specctl_choose(&c, 64, 63, NULL);
+    CHECK(kk < 12, "20 proven positions should not buy a 24-row verify");
+    CHECK(c.cost_ms[7] > 100 && c.cost_ms[7] < 112 && c.cost_ms[8] > 190, "table keeps the cliff after 8 rows");
     printf(fails ? "test_specctl: FAIL\n" : "test_specctl: OK\n");
     return fails != 0;
 }

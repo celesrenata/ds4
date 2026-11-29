@@ -22,12 +22,19 @@ typedef struct {
     float row_ms;          /* incremental cost of one extra verified row */
     float prior_mean[DS4_SPECCTL_BUCKETS]; /* prior acceptance probability per position, by run bucket */
     float prior_weight;    /* pseudo-observations behind the prior */
+    float cost_ms[DS4_SPECCTL_POS + 1u]; /* verify cycle ms for k drafted tokens (k+1 rows); valid if has_table */
+    int has_table;
     float margin;          /* required gain over ordinary decode, e.g. 1.02 */
     uint32_t halve_at;     /* halve a position's counts when tried reaches this */
 } ds4_specctl;
 
 void ds4_specctl_init(ds4_specctl *c, float plain_ms, float row_ms);
 uint32_t ds4_specctl_bucket(uint32_t run);
+/* Load a measured cost table: verify-cycle ms at the given row counts (ascending, rows >= 2),
+ * linearly interpolated; counts beyond the last point extend its slope. Replaces the row_ms model. */
+void ds4_specctl_set_costs(ds4_specctl *c, const uint16_t *rows, const float *ms, uint32_t n);
+/* The curve measured on the M5 Max for the Coder (docs/PROJECT_CENTURY_BENCHMARKS.md). */
+void ds4_specctl_use_m5max_costs(ds4_specctl *c);
 /* Estimated acceptance probability of draft position pos (0-based) in the bucket. */
 float ds4_specctl_prob(const ds4_specctl *c, uint32_t bucket, uint32_t pos);
 /* Best draft length in [0, kmax] for a candidate whose matching run is `run`. */
