@@ -91159,7 +91159,8 @@ static uint32_t ds41_pld_propose(const ds4_session *s, int first_token, int *out
             if (ctl_on && c) {
                 if (!ms->pld_ctl_ready) {
                     const char *pm = getenv("DS4_DSPARK_CTL_PLAIN_MS"), *rm = getenv("DS4_DSPARK_CTL_ROW_MS");
-                    ds4_specctl_init(&ms->pld_ctl, pm ? (float)atof(pm) : 25.2f, rm ? (float)atof(rm) : 12.0f);
+                    ds4_specctl_init(&ms->pld_ctl, pm ? (float)atof(pm) : 22.2f, rm ? (float)atof(rm) : 12.0f);
+                    if (!rm) ds4_specctl_use_m5max_costs(&ms->pld_ctl); /* measured curve unless a row cost is given */
                     ms->pld_ctl_ready = true;
                 }
                 c = ds4_specctl_choose(&ms->pld_ctl, hit.run, c, NULL);
