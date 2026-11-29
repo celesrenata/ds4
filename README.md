@@ -284,7 +284,7 @@ DSpark rerun, 2025-11-29: deployed 291819a and Century (e55f7af, width 64) alter
 | Retrieval, 128K (5/5 both) | 131,770 | 50.7 | 48.2 | identical |
 | Retrieval, 1M (5/5) | 1,030,254 | 46.5 (earlier session) | 44.0 | |
 
-Short prompts: 3 runs each; 30K: 2; 128K and 1M: 1. Prefill is unchanged (for example 735 vs 736 tok/s at 128K; 586 tok/s at 1M for Century).
+Short prompts: 3 runs each; 30K: 2; 128K and 1M: 1. Prefill matched within 2% wherever both builds ran (736 vs 735 tok/s at 128K). Century prefilled 1M at 586 tok/s; the deployed build's 650 is from the earlier, faster session.
 This session ran about 10% slower than the table above (a background test suite was running), so compare the two columns with each other, not with the earlier table. The deployed build was not rerun at 1M.
 Century gains only where the output copies text from the prompt; JSON, generation and the retrieval answers get no long drafts, and the 1-8% differences there are within this session's run-to-run spread (for example 38.6-44.7 tok/s for the deployed build on generation). Code review loses because long drafts get rejected.
 Method, kernels and raw data: [Project Century benchmarks](docs/PROJECT_CENTURY_BENCHMARKS.md).
