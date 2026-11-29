@@ -777,6 +777,19 @@
    "retrieval": 5,
    "planned_gib": 92.12,
    "note": "1M gate, deployed settings"
+  },
+  {
+   "build": "new",
+   "mode": "dspark",
+   "prompt": "p128000.txt",
+   "prompt_tokens": 131770,
+   "ctx": 164096,
+   "gen_tokens": 120,
+   "rep": 1,
+   "rc": 0,
+   "prefill": 862.26,
+   "decode": 55.23,
+   "retrieval": 5
   }
  ]
 }
