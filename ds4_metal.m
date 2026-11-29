@@ -22504,6 +22504,29 @@ static int ds4_gpu_matmul_quant_impl_tensor(
             }
         }
 
+        /* Batches that are not a multiple of 32 rows (a prompt's last prefill chunk, compressed
+         * rows) used to fall back whole to the classic kernel: the aligned prefix now takes the
+         * tensor path and only the remainder (< 32 rows) the others. DS4_METAL_DISABLE_NAX_SPLIT=1. */
+        static int nax_split_off = -1;
+        if (nax_split_off < 0) nax_split_off = getenv("DS4_METAL_DISABLE_NAX_SPLIT") != NULL;
+        if ((!nax_split_off && ds4_gpu_mpp_available() && n_tok > 32u && (n_tok % 32u) != 0) ||
+            (!nax_split_off && ds4_gpu_mpp_available() && n_tok > 128u && (n_tok % 128u) != 0 && (n_tok % 32u) == 0)) {
+          if ((in_dim % 64u) == 0 && (out_dim % 64u) == 0 && ds4_gpu_q4_nax_name(weight_type, 32u)) {
+            /* prefix on the 128-row tile where it reaches, then 32-aligned, then the remainder */
+            const uint64_t head = n_tok >= 128u ? (n_tok & ~(uint64_t)127u) : (n_tok & ~(uint64_t)31u), rest = n_tok - head;
+            ds4_gpu_tensor *xh = ds4_gpu_tensor_view(x, 0, head * in_dim * sizeof(float));
+            ds4_gpu_tensor *oh = ds4_gpu_tensor_view(out, 0, head * out_dim * sizeof(float));
+            ds4_gpu_tensor *xr = ds4_gpu_tensor_view(x, head * in_dim * sizeof(float), rest * in_dim * sizeof(float));
+            ds4_gpu_tensor *orr = ds4_gpu_tensor_view(out, head * out_dim * sizeof(float), rest * out_dim * sizeof(float));
+            const int ok = xh && oh && xr && orr &&
+                ds4_gpu_matmul_quant_impl_tensor(oh, model_map, model_size, weight_offset, weight_type,
+                                                 in_dim, out_dim, xh, head, prefer_decode_mpp) &&
+                ds4_gpu_matmul_quant_impl_tensor(orr, model_map, model_size, weight_offset, weight_type,
+                                                 in_dim, out_dim, xr, rest, prefer_decode_mpp);
+            ds4_gpu_tensor_free(xh); ds4_gpu_tensor_free(oh); ds4_gpu_tensor_free(xr); ds4_gpu_tensor_free(orr);
+            return ok;
+          }
+        }
         if (ds4_gpu_mpp_available() &&
             n_tok >= 32u &&
             (in_dim % 64u) == 0 &&
@@ -24809,6 +24832,32 @@ static int ds4_gpu_matmul_f32_impl(
             return 1;
         }
 
+        /* Prefill-sized F32 matmuls (HC mixing, compressor and indexer projections): the
+         * router's tiled F32 kernel, chosen by plan_tok like the router so a row's sums do not
+         * depend on the dispatch size; off under --quality. DS4_METAL_DISABLE_F32_PREFILL_MM=1. */
+        static int f32_mm_off = -1;
+        if (f32_mm_off < 0) f32_mm_off = getenv("DS4_METAL_DISABLE_F32_PREFILL_MM") != NULL;
+        if (!f32_mm_off && plan_tok >= 256u && !g_quality_mode && (in_dim % 32u) == 0) {
+            const bool bc_out = (n_tok % 32u) != 0 || (out_dim % 64u) != 0;
+            id<MTLComputePipelineState> pipeline =
+                ds4_gpu_get_mul_mm_pipeline("kernel_mul_mm_f32_f32_full", false, bc_out);
+            if (pipeline) {
+                ds4_gpu_mul_mm_args args = ds4_gpu_make_mm_args(in_dim, out_dim, n_tok, row_bytes);
+                id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+                if (!enc) return 0;
+                [enc setComputePipelineState:pipeline];
+                [enc setBytes:&args length:sizeof(args) atIndex:0];
+                [enc setBuffer:wbuf offset:(NSUInteger)inner_offset atIndex:1];
+                [enc setBuffer:xbuf offset:ds4_gpu_tensor_offset(x) atIndex:2];
+                [enc setBuffer:outbuf offset:ds4_gpu_tensor_offset(out) atIndex:3];
+                [enc setThreadgroupMemoryLength:12288u atIndex:0];
+                [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n_tok + 31u)/32u,
+                                                      ((NSUInteger)out_dim + 63u)/64u, 1)
+                     threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+                ds4_gpu_end_compute_encoder(cb, enc);
+                return ds4_gpu_finish_command_buffer(cb, owned, "F32 prefill matmul");
+            }
+        }
         /* Generic multi-row path (GLM prefill shapes: one grid row per
          * token through the plain matvec pipeline). */
         {
