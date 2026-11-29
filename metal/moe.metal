@@ -10571,6 +10571,11 @@ struct ds4_grp_args {
     float    clamp;
 };
 
+/* IQ1_M grid read as half nibbles (metal/iq1s_grid_h4.metal); DS4_METAL_DISABLE_IQ1_H4=1 restores the
+ * integer-nibble path. Same products; fast-math may round the sums differently (not bit-identical). */
+#ifndef DS4_IQ1_H4
+#define DS4_IQ1_H4 1
+#endif
 struct ds4_grp_iq1_m {
     struct raw { uint qs; ushort qh; float dl1, dl2; };
     static inline raw load(device const char *row, int ibl, int ib) {
@@ -10588,6 +10593,15 @@ struct ds4_grp_iq1_m {
     static inline float dot(raw r, thread const float *yl, float4 sumy) {
         const uint h0 = r.qh & 0xff, h1 = r.qh >> 8;
         thread const float4 *y4 = (thread const float4 *)yl;
+#if DS4_IQ1_H4
+        const uint i1 = ((r.qs >> 0) & 0xff) | ((h0 << 8) & 0x700), i2 = ((r.qs >> 8) & 0xff) | ((h0 << 4) & 0x700);
+        const uint i3 = ((r.qs >> 16) & 0xff) | ((h1 << 8) & 0x700), i4 = ((r.qs >> 24) & 0xff) | ((h1 << 4) & 0x700);
+        /* same products and order as the nibble path; the table holds the nibbles as half */
+        float4 a = float4(ds4_metal_iq1s_grid_h4[2 * i1]) * y4[0] + float4(ds4_metal_iq1s_grid_h4[2 * i1 + 1]) * y4[1] +
+                   float4(ds4_metal_iq1s_grid_h4[2 * i2]) * y4[2] + float4(ds4_metal_iq1s_grid_h4[2 * i2 + 1]) * y4[3];
+        float4 b = float4(ds4_metal_iq1s_grid_h4[2 * i3]) * y4[4] + float4(ds4_metal_iq1s_grid_h4[2 * i3 + 1]) * y4[5] +
+                   float4(ds4_metal_iq1s_grid_h4[2 * i4]) * y4[6] + float4(ds4_metal_iq1s_grid_h4[2 * i4 + 1]) * y4[7];
+#else
         const uint g1 = ds4_metal_iq1s_grid_gpu[((r.qs >> 0) & 0xff) | ((h0 << 8) & 0x700)];
         const uint g2 = ds4_metal_iq1s_grid_gpu[((r.qs >> 8) & 0xff) | ((h0 << 4) & 0x700)];
         const uint g3 = ds4_metal_iq1s_grid_gpu[((r.qs >> 16) & 0xff) | ((h1 << 8) & 0x700)];
@@ -10597,6 +10611,7 @@ struct ds4_grp_iq1_m {
                    float4(as_type<uchar4>(g2 & 0x0f0f0f0fu)) * y4[2] + float4(as_type<uchar4>((g2 >> 4) & 0x0f0f0f0fu)) * y4[3];
         float4 b = float4(as_type<uchar4>(g3 & 0x0f0f0f0fu)) * y4[4] + float4(as_type<uchar4>((g3 >> 4) & 0x0f0f0f0fu)) * y4[5] +
                    float4(as_type<uchar4>(g4 & 0x0f0f0f0fu)) * y4[6] + float4(as_type<uchar4>((g4 >> 4) & 0x0f0f0f0fu)) * y4[7];
+#endif
         const float d1 = sumy[0] * (h0 & 0x08 ? -1.125f : -0.875f) + sumy[1] * (h0 & 0x80 ? -1.125f : -0.875f);
         const float d2 = sumy[2] * (h1 & 0x08 ? -1.125f : -0.875f) + sumy[3] * (h1 & 0x80 ? -1.125f : -0.875f);
         return ((a.x + a.y) + (a.z + a.w) + d1) * r.dl1 + ((b.x + b.y) + (b.z + b.w) + d2) * r.dl2;

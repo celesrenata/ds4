@@ -5709,6 +5709,7 @@ static NSString *ds4_gpu_full_source(void) {
         @[@"DS4_METAL_IQ1S_GRID_SOURCE",  @"metal/iq1s_grid.metal"],
         @[@"DS4_METAL_IQ2XS_GRID_SOURCE", @"metal/iq2xs_grid.metal"],
         @[@"DS4_METAL_IQ1S_GRID_GPU_SOURCE", @"metal/iq1s_grid_gpu.metal"],
+        @[@"DS4_METAL_IQ1S_GRID_H4_SOURCE", @"metal/iq1s_grid_h4.metal"],
         @[@"DS4_METAL_MOE_SOURCE",        @"metal/moe.metal"],
         @[@"DS4_METAL_DSV4_HC_SOURCE",    @"metal/dsv4_hc.metal"],
         @[@"DS4_METAL_UNARY_SOURCE",      @"metal/unary.metal"],
@@ -7854,6 +7855,7 @@ int ds4_gpu_init(void) {
         MTLCompileOptions *options = [MTLCompileOptions new];
         NSMutableDictionary *macros = [NSMutableDictionary new];
         if (getenv("DS4_METAL_GRP_NO_ONE")) macros[@"DS4_GRP_NO_ONE"] = @"1";   /* A/B: grouped one-token path off */
+        if (getenv("DS4_METAL_DISABLE_IQ1_H4")) macros[@"DS4_IQ1_H4"] = @"0";   /* A/B: integer-nibble IQ1_M dot */
         if (g_metal4_tensor_api_enabled) {
             macros[@"DS4_METAL_HAS_TENSOR"] = @"1";
             fprintf(stderr, "ds4: Metal 4 tensor API enabled for Tensor kernels\n");
