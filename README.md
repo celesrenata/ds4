@@ -12,17 +12,11 @@ The model loads from its original quantized files without conversion or requanti
 
 Decode speed, tokens per second:
 
-| Workload | Plain | DSpark | Century (experimental) |
+| | Plain | DSpark | Century (experimental) |
 |---|---|---|---|
-| Code edit | 43 | 70 | **95-110** |
-| JSON tool calls | 44 | 57 | same as DSpark |
-| Code generation | 44 | 47 | same as DSpark |
-| Code review | 43 | 45 | about 8% slower than DSpark |
-| 30K-token context | 43 | 50 | same as DSpark |
-| 128K-token context | 42 | 55 | same as DSpark |
+| Code edits | 43 | 70 | **about 100** |
+| Other coding and tool calls | 43 | 45-57 | same as DSpark |
 | 1M-token context | 38 | 47 | same as DSpark |
-
-Prompt processing: about 470 tok/s on a 3K-token prompt, 650-840 tok/s on long prompts.
 
 ## Set up
 
