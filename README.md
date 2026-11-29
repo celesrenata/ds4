@@ -267,27 +267,22 @@ The deployed server runs DSpark at a 1M context, with 92 GiB planned.
 `--quality` output is unchanged.
 Full table, method and raw data: [GSQ-RCO Coder benchmarks](docs/GSQ_RCO_BENCHMARKS.md).
 
-### Project Century: wide speculative verification (development branch, not deployed)
-Project Century lifts the 8-row limit on DSpark verification so prompt-lookup drafts of copied code can run up to 63 tokens per cycle.
-Build it with `make CFLAGS="-O3 -ffast-math -mcpu=native -std=c99 -DDS4_VERIFY_WIDTH=64"`; the default build keeps 8 rows.
-The new kernels run only inside a verify step, so prefill, plain decode and `--quality` are unchanged.
+### Project Century (development branch, not deployed)
 
-DSpark rerun, 2025-11-29: deployed 291819a and Century (e55f7af, width 64) alternated in one session, fresh process per run, greedy `--nothink`, median tok/s.
+Project Century makes DSpark check up to 64 guessed tokens at once instead of 8, so code edits that copy text from the prompt run faster. Same-session comparison with the deployed build, median tok/s:
 
-| Workload | Prompt tokens | Deployed decode | Century decode | Output |
-|---|---|---|---|---|
-| Code edit | 1,307 | 62.1 | **95.1 (+53%)** | identical |
-| JSON tool calls | 88 | 53.7 | 51.3 | identical |
-| Code generation | 69 | 41.2 | 39.1 | identical |
-| Code review | 2,939 | 39.0 | 35.9 (-8%) | differs at a near tie |
-| Retrieval, 30K (5/5 both) | 29,553 | 45.1 | 45.3 | identical |
-| Retrieval, 128K (5/5 both) | 131,770 | 50.7 | 48.2 | identical |
-| Retrieval, 1M (5/5) | 1,030,254 | 46.5 (earlier session) | 44.0 | |
+| Workload | Deployed 291819a | Century | Output |
+|---|---|---|---|
+| Code edit | 62.1 | **95.1** (+53%) | identical |
+| JSON tool calls | 53.7 | 51.3 | identical |
+| Code generation | 41.2 | 39.1 | identical |
+| Code review | 39.0 | 35.9 (-8%) | differs at a near tie |
+| 30K / 128K retrieval | 45.1 / 50.7 | 45.3 / 48.2 | identical, 5/5 |
+| 1M retrieval | 46.5 (earlier session, not comparable) | 44.0 | 5/5 |
 
-Short prompts: 3 runs each; 30K: 2; 128K and 1M: 1. Prefill matched within 2% wherever both builds ran (736 vs 735 tok/s at 128K). Century prefilled 1M at 586 tok/s; the deployed build's 650 is from the earlier, faster session.
-This session ran about 10% slower than the table above (a background test suite was running), so compare the two columns with each other, not with the earlier table. The deployed build was not rerun at 1M.
-Century gains only where the output copies text from the prompt; JSON, generation and the retrieval answers get no long drafts, and the 1-8% differences there are within this session's run-to-run spread (for example 38.6-44.7 tok/s for the deployed build on generation). Code review loses because long drafts get rejected.
-Method, kernels and raw data: [Project Century benchmarks](docs/PROJECT_CENTURY_BENCHMARKS.md).
+This session ran about 10% slower than the table above because of background load, so compare these two columns with each other. In quieter sessions Century reached 97-106 tok/s on code edits. Only prompts whose output copies from the prompt gain. The edit figure comes from one prompt, and code review gets slightly slower.
+
+Build with `-DDS4_VERIFY_WIDTH=64` and run with `DS4_DSPARK_PLD_MAX=63`; the default build is unchanged. It has not been tested as the server yet. Details, switches, tests and open items: [Project Century](docs/PROJECT_CENTURY.md).
 
 ## Detailed Guides
 
@@ -296,6 +291,7 @@ Method, kernels and raw data: [Project Century benchmarks](docs/PROJECT_CENTURY_
 - [SSD streaming](docs/SSD_STREAMING.md): run larger than RAM and size the cache.
 - [Inference across machines](docs/DISTRIBUTED.md): two-Mac TP/RDMA and layer pipelines.
 - [Speculative decoding](docs/SPECULATIVE_DECODING.md): DSpark, GLM and Qwen MTP, and sampling.
+- [Project Century](docs/PROJECT_CENTURY.md): wide DSpark verification for the GSQ-RCO Coder (development).
 - [Serving](docs/SERVER.md): APIs, images, batching, and disk KV caches.
 - [Coding agent clients](docs/CLIENTS.md): Pi, OpenCode, Codex CLI, and Claude Code.
 - [Performance](docs/PERFORMANCE.md): reproducible measurements and recorded baselines.

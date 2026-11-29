@@ -70,7 +70,7 @@ Two-host tensor parallelism works on Metal and CUDA: add the same `--dspark
 --mtp-model FILE` options to both the coordinator and worker. Each peer keeps
 the drafter resident; the target and its verification run across both GPUs.
 
-Up to five drafts are checked together. The sampling choices below apply;
+Up to five drafts are checked together. Prompt-lookup drafts of copied text can be longer: up to 7 in the default build, and up to 63 in a build made with `-DDS4_VERIFY_WIDTH=64` (set `DS4_DSPARK_PLD_MAX=63`); see [Project Century](PROJECT_CENTURY.md). The sampling choices below apply;
 `--mtp-exact-sampling` uses sampled proposals and the full acceptance/correction
 rule for V4.1. Restored sessions warm the draft window with 128 ordinary tokens
 before speculation resumes. Measure speed on your prompts: acceptance and SSD

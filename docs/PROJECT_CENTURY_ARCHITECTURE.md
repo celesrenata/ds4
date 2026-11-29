@@ -1,37 +1,90 @@
-# Project Century architecture notes
-Source audit at base c144900 plus Century commits. Items marked (predicted) are from reading code and are confirmed or refuted by the GPU width sweep (`speed-bench/century_width_sweep.sh`).
+# Project Century architecture
 
-## 1. Verification width: dependency audit
-Build knob: `-DDS4_VERIFY_WIDTH=N` sets `DS41_VERIFY_ROWS` (ds4_deepseek41_dspark.h) and `DS4_TP_BATCH_MAX_ROWS` (ds4_tp.h). Neural drafts stay at `DS41_DRAFT_ROWS` = 5; prompt-lookup and oracle drafts use the full width (`DS4_DSPARK_PLD_MAX`).
+[Overview](PROJECT_CENTURY.md)
 
-### Scales with the macro (no change needed)
-| State | Where | Size at W rows |
+How wide speculative verification works in the engine, what depends on the verification width, and which kernel runs when.
+
+## One speculative cycle
+
+1. **Guess.** `ds41_session_speculate` (ds4.c) gets up to N-1 guessed tokens:
+   - prompt lookup through the session index (`ds41_pld_propose`, `ds4_tokidx`), up to `DS4_DSPARK_PLD_MAX`;
+   - otherwise the neural DSpark drafter, up to 5 tokens (`DS41_DRAFT_ROWS`, unchanged);
+   - for measurement only, the oracle (`DS4_CENTURY_ORACLE`).
+2. **Check.** `ds41_dspark_verify` (ds4_deepseek41_dspark.h) runs the current token plus all guesses through the model in one batch at consecutive positions. Before it does, it saves the state each row will overwrite (see "Rollback").
+3. **Accept.** The host compares each row's top token with the next guess and keeps the matching prefix. With `DS4_VERIFY_GPU_ARGMAX=1` the GPU picks the top tokens and only those are copied back.
+4. **Commit.** `ds41_dspark_commit` restores the saved state of every rejected row, then sets the session to the last accepted row.
+
+N is the verification width: `DS41_VERIFY_ROWS` = `DS4_TP_BATCH_MAX_ROWS` = `DS4_VERIFY_WIDTH`, fixed at compile time (default 8).
+
+## Rollback
+
+A rejected row must leave no trace. Each verify row changes:
+
+| State | Saved before the check | Size per row |
 |---|---|---|
-| Raw sliding-window slots overwritten by verify, saved for rollback | `d->old_raw`, 40 layers x W x 2 KiB | 80 KiB x W (5 MiB at 64) |
-| Draft-feature snapshots | `d->old_features`, 3 stages x W x 16 KiB | 48 KiB x W |
-| Compressor pool carries (4 owners x kv+score) per row | `d->verify_pool` | 16 KiB x (W+1) |
-| Per-row graph copies | `d->verified[W+1]`, `graphs[W]` | one struct per row |
-| Per-row logits (device and host) | `verify_logits`, `host_verified` | 517 KB x (W+1) each: 33 MB each at W=64 |
-| Engram history | `ds4_engram_history` = 3-token tail | negligible |
-| Engram second-table rows | `engram_rows_b`, DS41_SCRATCH | W x cols x dim floats |
-Rollback is O(rows): each row's overwritten raw-ring slot, feature slot, positions and pool carry are saved before the verify and restored for rejected rows in `ds41_dspark_commit`. Compressed KV and indexer cache rows appended past the frontier are invisible until the position advances, so no context-sized copy happens. The raw ring has `DS41_DRAFT_WINDOW` = 128 slots; verify rows i and i' collide in the ring only if they are 128 apart, so widths below 128 are safe by construction (the sweep stops at 64).
+| Raw attention window slot (128-slot ring, 40 layers) | `old_raw` | 80 KiB |
+| Drafter feature slot and its position (3 stages) | `old_features`, `old_positions` | 48 KiB |
+| Compressor pooling carry (4 owners, values and scores) | per-row `verify_pool` | 16 KiB |
+| Residual, hyper-connection weights, logits | per-row graph copy | about 0.6 MB |
 
-### Hard limits that block or slow widths above 8 (predicted)
-1. `ds4_gpu_encode_mul_mv_id_pair_swiglu_dedup` (ds4_metal.m): `rows > 8u` returns 0; the caller gates `n_tokens <= 8`, so 9+ rows lose the deduplicated expert gate/up path and use the older pair kernel (expert weights read per token, not per distinct expert) or the prefill grouped path. This is the main expected cost cliff: the dedup path is what makes verify experts cost "distinct experts" instead of "tokens x 6".
-2. `ds4_gpu_dsv41_matmul_expand_rows` (`rows > 8u`): the fused HC expand matmul used by verify output rows. Falls back or fails above 8.
-3. Q5_K dense verify kernels (`kernel_ds4_q5_K_mt_f32_r2..r8`, cooperative `q5_K_coop_mt`): selected for `n_tok` 2-8 (about ten `n_tok <= 8u` gates in ds4_metal.m). Above 8 rows the code takes the prefill-class Q5_K matmul, which stages tiles through threadgroup memory and is slower at 9-16 rows. Candidate for r16/r32 variants of the register-dequant kernel (the cooperative layout probe shows lanes hold runs of 4 K values for fixed rows, so the dequantized weight can be applied to more rows with a larger right-hand tile).
-4. Attention in verify runs per row with the decode kernels, so it scales linearly with width. The journey measured the flash vec kernel at about 6 ms per cycle at short context and verify growing from about 77 ms to 95 ms per cycle at 30K context (8-row blocks). Not a limit, a cost; the shared-KV multi-position kernel targets it.
-5. `DS4_DSPARK_MAX_BLOCK_SIZE` = 16 bounds the drafter block and TP worker verify block checks (`ds4_session_tp_spec_cycle`). Single-host V4.1 verify does not use it; two-host TP would need it raised with the width.
-6. Per-row full-vocabulary logits: every verify row computes the 129,280-row Q5_K head and the host reads back count x 517 KB (33 MB at 64 rows) to argmax on the CPU. A greedy GPU argmax per row would remove the readback and the CPU scan (to be measured; likely 2-5 ms per wide cycle).
-7. Server: `ds41_session_speculate` clamps `cap` to `DS41_VERIFY_ROWS`; streaming and cancellation are checked once per cycle, so wider blocks lengthen the longest uninterrupted GPU burst (at 32 rows about 300 ms if rows stay near today's cost).
+Compressed KV rows and indexer rows written past the accepted position are not restored. They are never read, because every reader stops at the current position, and the next accepted token overwrites them. Rollback therefore costs a few hundred KB per rejected row and never copies anything proportional to the context.
 
-### Not yet audited
-Disk-cache save/restore during a pending verify block, session rewind interaction with the token index (the index syncs by tail window and falls back to a full prefix compare, so a rewind is handled, but there is no end-to-end test yet), and exact-sampling mode (`--mtp-exact-sampling`) at widths above 8 (neural drafts only; prompt lookup is skipped in exact mode).
+Two rows of one check can only collide in the 128-slot raw ring if they are 128 positions apart, so any width below 128 is safe. Engram history is a 3-token tail carried per row.
 
-## 2. Drafting stack (CPU, model-free)
-- `ds4_tokidx`: per-session 4-gram hash chain over every committed token, 8 bytes/token plus a hash table (16 MiB at 1M tokens). Exact undo on rewind. Candidates ranked by matching-run length (cap 64), newest on ties. Session-scoped: it copies the tokens of its own session and is freed with it, so no cross-session reads.
-- `ds4_specctl`: count-based expected-value controller (see the benchmarks page). Opt-in until its cost constants are calibrated.
-- Both feed the existing verifier: every drafted token is verified by the target, so a bad candidate costs time only.
+This is from reading the code. There are no automated tests yet that reject at every position, or across compression boundaries, ring wraps and rewinds.
 
-## 3. Mutation and regression tests present
-`tests/test_tokidx.c`: fuzz against a brute-force oracle plus rewind equivalence; two mutations (skip the chain undo; admit the suffix itself as a candidate) are caught. `tests/test_specctl.c`: seven behaviors. GPU-side width tests (reject at every position, ring wrap, compression boundary, rewind) are planned and need the model.
+## Everything sized by the width
+
+| Item | File | At width 64 |
+|---|---|---|
+| Saved raw slots, features, pool carries | ds4_deepseek41_dspark.h | about 9 MB |
+| Per-row logits on the GPU and host | ds4_deepseek41_dspark.h | 33 MB each |
+| Per-row graph copies | ds4_deepseek41_dspark.h | 65 structures |
+| Second Engram table rows | ds4.c `DS41_SCRATCH` | `engram_rows_b` |
+| Callers' accepted-token buffers | ds4_cli.c, ds4_server.c, ds4_agent.c (`DS4_SPEC_ACCEPT_MAX`) | 65 tokens (was a fixed 17) |
+| Tensor-parallel batch staging | ds4_tp.c | scales with `DS4_TP_BATCH_MAX_ROWS`; two-Mac mode not tested |
+
+Measured peak memory rises about 1.4 MB per verify row.
+
+## Which kernel runs
+
+Inside a verify step the engine sets `ds4_gpu_set_verify_scope(1)`. The new wide paths are used only inside that scope, so prompt processing and ordinary decoding run exactly the kernels they did before.
+
+### Dense Q5_K projections (`ds4_gpu_matmul_quant_tensor`, ds4_metal.m)
+
+| Tokens | Kernel |
+|---|---|
+| 1 | SIMD matrix-vector kernel |
+| 2-8 | `kernel_ds4_q5_K_coop_mt` (weights decoded in registers onto the matrix units) |
+| 9-64, verify only | `kernel_ds4_q5_K_coop_wide` (same, with up to four 8-token tiles per decoded weight) |
+| 32 or 64, outputs of 16,384 or more | general TensorOps matrix kernel, which measured faster there |
+| larger, or outside verify | general prefill matrix kernels |
+
+### Routed experts (`ds4_gpu_routed_moe_batch_tensor`)
+
+| Tokens | Kernel |
+|---|---|
+| 1 | two-dispatch fused decode kernels |
+| 2-8 | grouped kernels `kernel_ds4_grp_pair_swiglu` / `kernel_ds4_grp_down`: each active expert's weights read once for all its tokens |
+| 9-31, verify only | the same grouped kernels, an expert's tokens split into groups of 8 on grid dimension y |
+| 32 and up | TensorOps prefill expert kernels |
+
+The 31-token limit comes from the measured crossover (benchmarks section 3).
+
+## What the width audit predicted, and what was true
+
+Before the first GPU run, a code audit listed what should break above 8 rows. The encoder timeline then showed what actually did.
+
+| Prediction | Outcome |
+|---|---|
+| The expert "dedup" kernel stops at 8 rows | True, but irrelevant: it serves MXFP4 experts only and the Coder never used it. The real expert cliff was the grouped kernels. |
+| The 2-8 row Q5_K kernels stop at 8 rows | True: the largest single cost (21 -> 96 ms per check). |
+| The hyper-connection expand matmul stops at 8 rows | Not measured on its own. All kernels other than Q5_K and experts together grew from about 48 to 61 ms per check. |
+| Reading back every row's logits gets expensive | Fixed with the GPU winner pick; no measurable speed difference at the widths tested. |
+| Fixed 17-token buffers in callers | Not predicted. Found on the first 24-row run (guesses capped at 16) and fixed. |
+
+## Not yet built
+
+- Shared reading of past attention keys and values across verify positions. Attention is about 7-13 ms per check at short context and grows with context.
+- Sharing dense projections or experts across sessions.
+- Width chosen at runtime. The width is a compile-time constant, and the 33 MB of per-row logits at width 64 is allocated even when unused.
