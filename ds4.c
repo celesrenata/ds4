@@ -91169,7 +91169,15 @@ static int ds41_session_speculate(ds4_session *s, int first_token, int cap, int 
     int tokens[DS41_VERIFY_ROWS] = {first_token};
     uint32_t count = 1;
     /* hybrid: a prompt-lookup draft replaces the neural drafter for this cycle */
-    const uint32_t pld = exact ? 0u : ds41_pld_propose(s, first_token, tokens + 1, (uint32_t)cap - 1u);
+    static int pld_max = -1;
+    if (pld_max < 0) {
+        const char *pm = getenv("DS4_DSPARK_PLD_MAX");
+        pld_max = pm ? atoi(pm) : (int)DS41_VERIFY_ROWS - 1;
+        if (pld_max < 1) pld_max = 1;
+        if (pld_max > (int)DS41_VERIFY_ROWS - 1) pld_max = (int)DS41_VERIFY_ROWS - 1;
+    }
+    const uint32_t pld_cap = (uint32_t)cap - 1u < (uint32_t)pld_max ? (uint32_t)cap - 1u : (uint32_t)pld_max;
+    const uint32_t pld = exact ? 0u : ds41_pld_propose(s, first_token, tokens + 1, pld_cap);
     if (pld) {
         count = 1u + pld;
         for (uint32_t i = 1; i < count; i++)
@@ -91181,7 +91189,8 @@ static int ds41_session_speculate(ds4_session *s, int first_token, int cap, int 
     } else {
     if (!ds41_session_draft(s, first_token))
         goto fail;
-    for (; count < (uint32_t)cap; count++) {
+    const uint32_t ncap = (uint32_t)cap < DS41_DRAFT_ROWS + 1u ? (uint32_t)cap : DS41_DRAFT_ROWS + 1u;
+    for (; count < ncap; count++) {
         const uint32_t row = count - 1u;
         float confidence;
         if (!ds41_dspark_markov(d, &e->mtp_model, row, tokens[row], &confidence)) goto fail;

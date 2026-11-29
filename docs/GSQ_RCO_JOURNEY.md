@@ -357,3 +357,7 @@ Measured on AC power with an idle desktop (plain decode 40-42 tok/s on prompt2).
 - Rejected: the same idea for IQ2_XXS/IQ2_XS (half magnitude and sign tables): 0.147 -> 0.166 ms, slower than the packed integer sign trick.
 - IQ2_XXS/IQ2_XS dot, also rejected (cold per-layer timing, within noise or slower): char->half conversion before the float multiply; float4 accumulation with one horizontal sum per 32 weights. Ablations: replacing the sign-mask lookup or the grid lookup with arithmetic changes nothing, so the tables are not the cost; the remaining cost is per-element conversion and multiply-add.
 - An Instruments limiter capture was not obtained (counter sets are not selectable from `xctrace`, and the GUI setting was not found).
+### Longer prompt-lookup drafts (kept)
+- On code edits every cycle was 100% accepted and capped at 5 drafted tokens. Verify blocks now hold up to 8 rows (`DS41_VERIFY_ROWS`, the batched step's `DS4_TP_BATCH_MAX_ROWS`); neural drafts stay at 5, prompt-lookup drafts run to 7 (`DS4_DSPARK_PLD_MAX`, 1-7; 5 restores the old cap).
+- Edit: 63.85/60.06 -> 68.56/63.50 tok/s in two paired runs; alternating A/B (4 pairs, machine partly on battery) 48.39 -> 51.65 (+6.7%). JSON 41.68 -> 41.84, generation 38.86 -> 38.89 (unchanged). Output identical to plain decode on edit. 16-row blocks fail in the batched step (8-row limit).
+- Re-tested combination: batched drafter attention output with the GPU Markov chain, both on: edit 57.74 -> 57.88, JSON 49.66 -> 50.03 (noise); not kept.

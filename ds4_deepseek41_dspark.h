@@ -4,7 +4,9 @@
 
 #define DS41_DRAFT_WINDOW 128u
 #define DS41_DRAFT_ROWS 5u
-#define DS41_VERIFY_ROWS (DS41_DRAFT_ROWS + 1u)
+/* Verify blocks hold up to 8 rows (the batched step's DS4_TP_BATCH_MAX_ROWS): neural drafts
+ * stay at DS41_DRAFT_ROWS, prompt-lookup drafts (copied spans) may run to 7 (DS4_DSPARK_PLD_MAX). */
+#define DS41_VERIFY_ROWS 8u
 
 struct ds41_dspark {
     const ds4_dspark_weights *weights;
