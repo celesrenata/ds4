@@ -32562,13 +32562,19 @@ static int ds4_gpu_encode_flash_attention_gathered_heads(
         return 0;
     }
 
+    /* DS4 MQA kernel (all heads share the KV rows): replaces pad + vec outside --quality;
+     * DS4_METAL_DISABLE_MQA_DECODE=1 restores the vec kernel. */
+    static int mqa_off = -1;
+    if (mqa_off < 0) mqa_off = getenv("DS4_METAL_DISABLE_MQA_DECODE") != NULL;
+    id<MTLComputePipelineState> mqa_pipeline = (!mqa_off && !use_packed && !g_quality_mode && use_mask == 0u &&
+        nwg == 32u && head_dim == 512u && (n_head % 8u) == 0u) ? ds4_gpu_get_pipeline("kernel_ds4_mqa_decode_f16_512") : nil;
     id<MTLComputePipelineState> pad_pipeline = nil;
     if (has_kvpad && !pad_fused) {
         pad_pipeline = ds4_gpu_get_flash_attn_pad_pipeline(true, (int32_t)ncpsg);
         if (!pad_pipeline) return 0;
     }
 
-    if (has_kvpad && !pad_fused) {
+    if (has_kvpad && !pad_fused && !mqa_pipeline) {
         ds4_gpu_flash_attn_pad_args pad_args = {
             .ne11 = (int32_t)n_keys,
             .ne_12_2 = 1,
@@ -32663,6 +32669,16 @@ static int ds4_gpu_encode_flash_attention_gathered_heads(
     }
 
     id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+    if (mqa_pipeline) {
+        [enc setComputePipelineState:mqa_pipeline];
+        [enc setBytes:&vec_args length:sizeof(vec_args) atIndex:0];
+        [enc setBuffer:qbuf offset:ds4_gpu_tensor_offset(q) atIndex:1];
+        [enc setBuffer:g_flash_attn_kv_buffer offset:0 atIndex:2];
+        [enc setBuffer:sinks_buf offset:sinks_offset atIndex:3];
+        [enc setBuffer:g_flash_attn_tmp_buffer offset:0 atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake(32, n_head / 8u, 1)
+             threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+    } else {
     [enc setComputePipelineState:vec_pipeline];
     [enc setBytes:&vec_args length:sizeof(vec_args) atIndex:0];
     [enc setBuffer:qbuf offset:ds4_gpu_tensor_offset(q) atIndex:1];
@@ -32675,6 +32691,7 @@ static int ds4_gpu_encode_flash_attention_gathered_heads(
     [enc setThreadgroupMemoryLength:shared_bytes atIndex:0];
     [enc dispatchThreadgroups:MTLSizeMake(1, n_head, nwg)
          threadsPerThreadgroup:MTLSizeMake(32, nsg, 1)];
+    }
     ds4_gpu_end_compute_encoder(cb, enc);
 
     ds4_gpu_flash_attn_reduce_args reduce_args = {
