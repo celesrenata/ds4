@@ -762,6 +762,21 @@
    "prefill": 839.32,
    "decode": 41.45,
    "retrieval": 5
+  },
+  {
+   "build": "new",
+   "mode": "dspark",
+   "prompt": "p1195000.txt",
+   "prompt_tokens": 1030254,
+   "ctx": 1048576,
+   "gen_tokens": 120,
+   "rep": 1,
+   "rc": 0,
+   "prefill": 649.56,
+   "decode": 46.54,
+   "retrieval": 5,
+   "planned_gib": 92.12,
+   "note": "1M gate, deployed settings"
   }
  ]
 }
