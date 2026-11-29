@@ -139,3 +139,4 @@ __pycache__/
 /tests/test_qwen4_resident_arithmetic
 tests/test_metal_coder_experts
 speed-bench/coder_dense_bench
+tests/test_tokidx
