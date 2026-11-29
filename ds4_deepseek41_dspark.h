@@ -428,8 +428,12 @@ static DS4_MAYBE_UNUSED bool ds41_dspark_verify(ds41_dspark *d, ds41_gpu_graph *
                     ds4_gpu_tensor_copy(row->verify_previous_score[owner], 0, g->previous_score[owner], 0, kv);
         }
     }
+#ifdef __APPLE__
+    ds4_gpu_set_verify_scope(1);
+#endif
     if (ok) ok = ds41_graph_step_batch(graphs, tokens, (int)count, count, m, w);
 #ifdef __APPLE__
+    ds4_gpu_set_verify_scope(0);
     const bool greedy = d->verify_greedy;
     if (ok && greedy) ok = ds4_gpu_argmax_rows_tensor(d->verify_top, d->verify_logits, DS4_N_VOCAB, count);
 #else

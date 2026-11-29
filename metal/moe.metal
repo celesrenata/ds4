@@ -10728,12 +10728,15 @@ kernel void kernel_ds4_grp_pair_swiglu(
     const int ae = active[tgpig.z];   /* grid z = active slot (kernel_ds4_grp_compact) */
     if (ae < 0) return;
     const uint e = (uint)ae;
-    const int cnt = min(htpe[e], DS4_GRP_MAXT);
+    /* grid y = chunk of DS4_GRP_MAXT of this expert's tokens (wide verify: more than 8 tokens per expert) */
+    const int t0 = (int)tgpig.y * DS4_GRP_MAXT;
+    const int cnt = min(htpe[e] - t0, DS4_GRP_MAXT);
     if (cnt <= 0) return;
     const uint row0 = (tgpig.x * 2u + sgitg) * DS4_GRP_NR0;
     if (row0 >= args.out_rows) return;
+    device const int32_t *ids_e = hids + e * args.n_tokens + t0;
     int tok[DS4_GRP_MAXT];
-    for (int t = 0; t < cnt; ++t) tok[t] = hids[e * args.n_tokens + t] / (int)args.n_used;
+    for (int t = 0; t < cnt; ++t) tok[t] = ids_e[t] / (int)args.n_used;
     float sg[DS4_GRP_NR0][DS4_GRP_MAXT], su[DS4_GRP_NR0][DS4_GRP_MAXT];
     for (short r = 0; r < DS4_GRP_NR0; ++r) for (short t = 0; t < DS4_GRP_MAXT; ++t) { sg[r][t] = 0.f; su[r][t] = 0.f; }
     device const char *gbase = gate_w + (uint64_t)e * args.expert_bytes;
@@ -10779,7 +10782,7 @@ kernel void kernel_ds4_grp_pair_swiglu(
             const float g = simd_sum(sg[r][t]);
             const float u = simd_sum(su[r][t]);
             if (tiisg == 0) {
-                const int pair = hids[e * args.n_tokens + t];
+                const int pair = ids_e[t];
                 mid[(uint64_t)pair * args.out_rows + row0 + r] = ds4_glm_swiglu(g, u, args.clamp) * route_w[pair];
             }
         }
@@ -10802,12 +10805,13 @@ kernel void kernel_ds4_grp_down(
     const int ae = active[tgpig.z];
     if (ae < 0) return;
     const uint e = (uint)ae;
-    const int cnt = min(htpe[e], DS4_GRP_MAXT);
+    const int t0 = (int)tgpig.y * DS4_GRP_MAXT;
+    const int cnt = min(htpe[e] - t0, DS4_GRP_MAXT);
     if (cnt <= 0) return;
     const uint row0 = (tgpig.x * 2u + sgitg) * DS4_GRP_NR0;
     if (row0 >= args.out_rows) return;
     int pair[DS4_GRP_MAXT];
-    for (int t = 0; t < cnt; ++t) pair[t] = hids[e * args.n_tokens + t];
+    for (int t = 0; t < cnt; ++t) pair[t] = hids[e * args.n_tokens + t0 + t];
     float sd[DS4_GRP_NR0][DS4_GRP_MAXT];
     for (short r = 0; r < DS4_GRP_NR0; ++r) for (short t = 0; t < DS4_GRP_MAXT; ++t) sd[r][t] = 0.f;
     device const char *base = down_w + (uint64_t)e * args.expert_bytes;

@@ -86,3 +86,43 @@ Not shown: whether the wide verifier gives the same top-1 as narrow verification
 - Four callers (CLI x2, server, agent) capped a cycle at 17 committed tokens with `int toks[17]`; they now size from the verify width (`DS4_SPEC_ACCEPT_MAX`).
 - Controller priors for long matching runs were raised (run bucket 64: 0.998, 32-63: 0.96) after the first measurement showed it under-drafted copied spans (85 vs 103 tok/s).
 - A zsh pitfall cost one invalid block of runs (an empty `DS4_DSPARK_PLD_CTL=` counted as on); the config blocks above were rerun with explicit variables.
+
+## The 9-row cliff: cause and fix (2025-11-28)
+### Cause (encoder timeline, `DS4_METAL_ENCODER_TIMELINE=FILE`, oracle drafts)
+GPU kernel time per verify cycle: 115 ms at 8 rows, 224 ms at 9. Raw: `docs/data/century/timeline_verify_8_vs_9_rows_2025-11-28.txt`.
+- Dense Q5_K: the 2-8 row cooperative kernels (about 21 ms) gave way to the classic `kernel_mul_mm_q5_K_f32` (96 ms).
+- Routed experts: the grouped kernels (`kernel_ds4_grp_*`, about 46 ms) gave way to per-token `kernel_mul_mv_id_*` (67 ms).
+### Fix 1: `kernel_ds4_q5_K_coop_wide` (metal/dense.metal)
+The cooperative Q5_K kernel with up to four 8-row token tiles per dispatch; each lane decodes its weight runs once per K step and applies them to every tile; grid z covers further 32-row chunks. Used for 9..64 rows inside a verify step, except at whole multiples of 32 rows on outputs >= 16384 where the existing TensorOps tiles are faster. `DS4_Q5_COOP_WIDE_MAX=8` disables.
+Kernel check (`speed-bench/q5_mt_check.c`, synthetic weights, against the one-token kernel): relative RMS 2.3-3.3e-4 at every width, the same class as the 2-8 row cooperative kernel (2.4e-4). Speed vs the previous path:
+| Shape (in x out) | 9 rows | 16 rows | 32 rows | 64 rows |
+|---|---|---|---|---|
+| 4096 x 1024 | 0.034 vs 0.110 ms | 0.032 vs 0.110 | 0.047 vs 0.093 | 0.052 vs 0.113 |
+| 5120 x 2304 | 0.045 vs 0.198 | 0.046 vs 0.195 | 0.073 vs 0.137 | 0.133 vs 0.176 |
+| 4096 x 129280 (head) | 1.44 vs 2.69 | 1.47 vs 2.70 | 2.20 vs 1.55 (old kept) | 4.48 vs 2.33 (old kept) |
+### Fix 2: grouped experts above 8 tokens (metal/moe.metal)
+`kernel_ds4_grp_pair_swiglu` / `kernel_ds4_grp_down` take grid y = chunk of 8 of an expert's tokens, so the per-token register accumulators stay at 8. Measured crossover against the TensorOps prefill experts (verify ms, oracle): grouped wins at 16/20/24/28 rows (186/234/273/314 vs 202/260/304/341), prefill experts win from 32 rows (307/370/419/484 vs 336/432/512/653 at 32/40/48/64). Default limit 31 tokens (`DS4_METAL_GRP_MAX_TOKENS`).
+Tests: `make test-metal-coder-experts` now runs twice (normal and `DS4_TEST_VERIFY_SCOPE=1`) and checks a 24-token batch of real experts against the float64 reference (`wide24_err` 1.1-1.9e-6). Mutation (ignore the token-chunk offset) fails all four 24-token cases (errors 5-12.5).
+### Scope
+Both fixes run only inside a speculative verify step (`ds4_gpu_set_verify_scope`, set around the verify batch). Without the scope, a prompt's 9-64 row prefill tail also took them and changed greedy outputs of JSON and generation prompts in plain decode (raw: `wide_kernels_ab_prefill_unscoped_2025-11-28.txt`); with it, those outputs match the first session's hashes again.
+### Oracle width curve after both fixes (one run per width; verifier ceiling)
+Raw: `docs/data/century/width_sweep_oracle_edit_wide_kernels_2025-11-28.jsonl`.
+| Rows | Before tok/s | After tok/s | Verify ms before / after |
+|---|---|---|---|
+| 8 | 74.0 | 76.3 | 108 / 105 |
+| 9 | 44.7 | 75.1 | 202 / 120 |
+| 12 | 55.5 | 82.0 | 218 / 146 |
+| 16 | 60.2 | 87.9 | 266 / 182 |
+| 24 | 69.2 | 89.1 | 348 / 268 |
+| 32 | 98.7 | 105.3 | 324 / 304 |
+| 48 | 91.3 | 115.8 | 527 / 413 |
+| 64 | 119.6 | 135.6 | 535 / 472 |
+### Real drafts (prompt lookup, ds4_tokidx), 3 alternating runs per config, scoped build
+Desktop load during this block (WindowServer about 46% CPU): every config about 7-12% slower than the earlier block; compare within the block. Raw: `wide_kernels_ab_scoped_2025-11-28.txt`.
+| Prompt | cap 7 | cap 63 | cap 63 + controller | Output |
+|---|---|---|---|---|
+| Code edit | 67.7 | **97.1 (+43%)** | 89.4 | identical across configs |
+| Code review | 41.4 | 38.6 (-7%) | 40.6 (-2%) | differs (near-tie rewording) |
+| JSON | 52.1 | 51.9 | 52.2 | identical |
+| Generation | 42.4 | 41.9 | 42.4 | identical |
+The earlier, quieter block (prefill-unscoped build, same decode kernels) measured code edit 71.5 / **106.1** / 99.0.

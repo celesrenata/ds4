@@ -1,0 +1,32 @@
+GPU kernel ms per verify cycle: A=115.1 (5595 disp)  B=223.9 (7452 disp)
+kernel                                                      A ms    B ms     B-A    A n    B n
+kernel_mul_mm_q5_K_f32                                      0.18   96.08   95.90      1    524
+kernel_mul_mv_id_iq1_m_f32                                  0.00   37.18   37.18      0     60
+kernel_mul_mv_id_iq2_xxs_f32                                0.00   19.45   19.45      0     42
+kernel_mul_mv_id_iq2_xs_f32                                 0.00    9.96    9.96      0     18
+kernel_dsv41_bf16_linear                                    2.01    7.08    5.06    400    864
+kernel_mul_mv_ext_q8_0_f32_r1_4                             0.00    3.61    3.61      0     80
+kernel_dsv41_rope_quantize                                  5.09    8.66    3.57    327    386
+kernel_swiglu_flat_f32                                      0.17    1.52    1.35     40     40
+kernel_ds4_mqa_decode_f16_512                               7.01    8.21    1.20    292    345
+kernel_rms_norm_mul_f32_4                                   0.00    0.90    0.90      0     80
+kernel_cpy_contig_f32_f16_4                                 2.36    3.17    0.80    908   1073
+kernel_ds4_q5_K_mv_f32_r2_bf16                              0.00    0.74    0.74      0     11
+kernel_dsv4_hc_weighted_sum                                 0.16    0.75    0.58     31    117
+kernel_dsv4_hc_split_sinkhorn                               0.00    0.56    0.56      0     80
+kernel_ds4_copy_u32                                         2.47    2.99    0.52    807    945
+kernel_dsv41_unpack_gather                                  1.04    1.55    0.51    292    345
+kernel_dsv41_rope                                           3.70    4.18    0.48    696    818
+kernel_rms_norm_f32_4                                       0.00    0.47    0.47      0     80
+kernel_dsv4_moe_sum6_f32                                    0.01    0.40    0.39      0     40
+kernel_flash_attn_ext_vec_reduce                            2.19    2.56    0.37    308    360
+kernel_mul_mv_f32_f32_4                                     4.30    4.62    0.32    175    279
+kernel_dsv4_moe_swiglu_weight                               0.00    0.25    0.25      0     40
+kernel_router_blend_r1+kernel_dsv41_router_one+kernel_ds    0.00    0.25    0.25      0      1
+kernel_e4m3_blend_owner_r2_bf16                             0.76    0.97    0.21     62     73
+kernel_router_blend_r1+kernel_dsv41_router_one+kernel_ds    0.00    0.17    0.17      0      1
+kernel_argsort_f32_i32_desc                                 0.90    1.07    0.17     62     73
+kernel_glm_indexer_score_one_rows4                          0.74    0.89    0.16     62     73
+kernel_rms_norm_mul_f32_4_bf16                              0.22    0.35    0.12     46     55
+kernel_router_blend_r1+kernel_dsv41_router_one+kernel_ds    0.00    0.11    0.11      0      0
+kernel_dsv4_hc_expand4                                      0.66    0.77    0.10     80     84

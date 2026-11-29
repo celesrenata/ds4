@@ -819,6 +819,8 @@ int ds4_gpu_set_decode_score_vec4(int enabled);
 
 /* GPU argmax over n_vocab F32 logits. Writes the winning index as int32 at
  * out_idx[0]. Tie-break: lower index wins (matches host sample_argmax). */
+/* Marks the following GPU work as a speculative verify step (enables the wide 9+ row kernels). */
+void ds4_gpu_set_verify_scope(int on);
 /* Row-wise form: out_idx[row] for `rows` consecutive logit rows; same tie rules. Metal only. */
 int ds4_gpu_argmax_rows_tensor(ds4_gpu_tensor *out_idx, const ds4_gpu_tensor *logits,
                                uint32_t n_vocab, uint32_t rows);
