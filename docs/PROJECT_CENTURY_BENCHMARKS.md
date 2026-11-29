@@ -69,3 +69,20 @@ Edit prompt, 380 tokens, index drafts, 4 alternating pairs, output byte-identica
 | 63 (64-row verify) | 95.0, 95.9, 98.9, 98.4 | 96.9 (+49%) |
 Single runs at caps 15 / 31: 59.9 / 81.5. The linear-cost controller (`DS4_DSPARK_PLD_CTL=1`) lost at every cap (71-72 tok/s at cap 63) because the real cost curve is not linear: it needs the measured cost table.
 Scope: one 1.3K-token edit prompt where the output copies the source. This does not yet show a general coding gain.
+
+### Wide verify with real drafts across prompts, 3 alternating runs each, 256 tokens, greedy, DSpark, AC power
+Build: `-DDS4_VERIFY_WIDTH=64`. `cap 7` = today's prompt-lookup cap; `cap 63` = full width; `cap 63 + ctl` = `DS4_DSPARK_PLD_CTL=1` with the measured cost table (`ds4_specctl_use_m5max_costs`). Raw: `docs/data/century/pld_config_ab_2025-11-28.txt` (runs of the same config differ by up to 3 tok/s between sessions; compare within a block).
+| Prompt | cap 7 | cap 63 | cap 63 + controller |
+|---|---|---|---|
+| Code edit | 68.9 | 98.7 (+43%) | 93.4 (+36%) |
+| Code review (2.9K prompt) | 43.8 | 41.6 (-5%) | 43.8 (0%) |
+| JSON tool calls (earlier block) | 57.7 | 57.4 | 57.5 |
+| Code generation (earlier block) | 47.4 | 47.6 | 47.5 |
+Reading: widening the cap helps only copy-heavy edits; on review, long drafts that get rejected waste a wide verify, and the controller removes that loss at the price of about 5 tok/s on edits. JSON and generation get no drafts either way.
+Output identity: the edit, JSON and generation outputs are byte-identical across cap 7 / 63 / controller. The review output differs between configs. Divergence points (characters into the output): plain vs cap 7 at 215, cap 7 vs cap 63 at 668; each is an equivalent rewording at a near tie ("undefined" vs "never maintained"). That is the same class as the journey's documented prompt2 near tie, not a new failure. A teacher-forced logit comparison of the wide verifier against single-token decode is still owed.
+Not shown: whether the wide verifier gives the same top-1 as narrow verification across every position and context (the oracle sweep accepted every draft through 64 rows on one prompt).
+
+### Implementation notes from the session
+- Four callers (CLI x2, server, agent) capped a cycle at 17 committed tokens with `int toks[17]`; they now size from the verify width (`DS4_SPEC_ACCEPT_MAX`).
+- Controller priors for long matching runs were raised (run bucket 64: 0.998, 32-63: 0.96) after the first measurement showed it under-drafted copied spans (85 vs 103 tok/s).
+- A zsh pitfall cost one invalid block of runs (an empty `DS4_DSPARK_PLD_CTL=` counted as on); the config blocks above were rerun with explicit variables.

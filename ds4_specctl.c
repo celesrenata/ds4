@@ -5,7 +5,7 @@ void ds4_specctl_init(ds4_specctl *c, float plain_ms, float row_ms) {
     memset(c, 0, sizeof(*c));
     c->plain_ms = plain_ms;
     c->row_ms = row_ms;
-    static const float prior[DS4_SPECCTL_BUCKETS] = {0.35f, 0.5f, 0.7f, 0.85f, 0.92f};
+    static const float prior[DS4_SPECCTL_BUCKETS] = {0.35f, 0.5f, 0.75f, 0.96f, 0.998f};
     memcpy(c->prior_mean, prior, sizeof(prior));
     c->prior_weight = 2.0f;
     c->margin = 1.02f;
@@ -39,7 +39,8 @@ uint32_t ds4_specctl_choose(const ds4_specctl *c, uint32_t run, uint32_t kmax, f
     for (uint32_t k = 1; k <= kmax; k++) {
         surv *= ds4_specctl_prob(c, b, k - 1u);
         exp_tok += surv;
-        const float rate = exp_tok / (c->plain_ms + c->row_ms * (float)k);
+        const float cost = c->has_table ? c->cost_ms[k] : c->plain_ms + c->row_ms * (float)k;
+        const float rate = exp_tok / cost;
         if (rate > best) { best = rate; best_k = k; }
     }
     if (expected_tps) *expected_tps = (best_k ? best : base) * 1000.0f;
@@ -58,4 +59,23 @@ void ds4_specctl_note(ds4_specctl *c, uint32_t run, uint32_t k, uint32_t accepte
         if (c->pool_tried[b] >= 8u * c->halve_at) { c->pool_tried[b] >>= 1; c->pool_ok[b] >>= 1; }
         if (c->tried[b][i] >= c->halve_at) { c->tried[b][i] >>= 1; c->ok[b][i] >>= 1; }
     }
+}
+
+void ds4_specctl_set_costs(ds4_specctl *c, const uint16_t *rows, const float *ms, uint32_t n) {
+    if (n < 2) return;
+    for (uint32_t k = 1; k <= DS4_SPECCTL_POS; k++) {
+        const float r = (float)(k + 1u);
+        uint32_t i = 1;
+        while (i + 1u < n && (float)rows[i] < r) i++;
+        const float x0 = (float)rows[i - 1u], x1 = (float)rows[i];
+        c->cost_ms[k] = ms[i - 1u] + (ms[i] - ms[i - 1u]) * (r - x0) / (x1 - x0);
+    }
+    c->cost_ms[0] = c->plain_ms;
+    c->has_table = 1;
+}
+
+void ds4_specctl_use_m5max_costs(ds4_specctl *c) {
+    static const uint16_t rows[] = {2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 16, 20, 24, 32, 48, 64};
+    static const float ms[] = {41, 62, 70, 88, 98, 108, 202, 214, 225, 218, 266, 302, 348, 324, 527, 535};
+    ds4_specctl_set_costs(c, rows, ms, (uint32_t)(sizeof(rows) / sizeof(*rows)));
 }
