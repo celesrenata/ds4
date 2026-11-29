@@ -272,18 +272,21 @@ Project Century lifts the 8-row limit on DSpark verification so prompt-lookup dr
 Build it with `make CFLAGS="-O3 -ffast-math -mcpu=native -std=c99 -DDS4_VERIFY_WIDTH=64"`; the default build keeps 8 rows.
 The new kernels run only inside a verify step, so prefill, plain decode and `--quality` are unchanged.
 
-| DSpark workload | Draft cap 7 (deployed setting) | Draft cap 63 | Output |
-|---|---|---|---|
-| Code edit (1,307-token prompt) | 71.5 / 67.7 | **106.1 / 97.1** | identical |
-| JSON tool calls | 56.1 / 52.1 | 56.0 / 51.9 | identical |
-| Code generation | 48.0 / 42.4 | 48.1 / 41.9 | identical |
-| Code review (2,939 tokens) | 41.8 / 41.4 | 40.2 / 38.6 | differs at a near tie |
-| 30K, 128K, 1M retrieval | not yet rerun | not yet rerun | |
+DSpark rerun, 2025-11-29: deployed 291819a and Century (e55f7af, width 64) alternated in one session, fresh process per run, greedy `--nothink`, median tok/s.
 
-Both columns are the Century build (`-DDS4_VERIFY_WIDTH=64`); only the prompt-lookup draft cap differs (`DS4_DSPARK_PLD_MAX`).
-Each pair is the mean of three alternating runs in two blocks on the same day; the second block ran under desktop load.
-The first block's build also used the new kernels for short prefill tails, which changed the JSON and generation outputs; the second block is the committed build.
-The code-edit gain comes from one prompt whose output copies its source; prompts with no copied spans gain nothing.
+| Workload | Prompt tokens | Deployed decode | Century decode | Output |
+|---|---|---|---|---|
+| Code edit | 1,307 | 62.1 | **95.1 (+53%)** | identical |
+| JSON tool calls | 88 | 53.7 | 51.3 | identical |
+| Code generation | 69 | 41.2 | 39.1 | identical |
+| Code review | 2,939 | 39.0 | 35.9 (-8%) | differs at a near tie |
+| Retrieval, 30K (5/5 both) | 29,553 | 45.1 | 45.3 | identical |
+| Retrieval, 128K (5/5 both) | 131,770 | 50.7 | 48.2 | identical |
+| Retrieval, 1M (5/5) | 1,030,254 | 46.5 (earlier session) | 44.0 | |
+
+Short prompts: 3 runs each; 30K: 2; 128K and 1M: 1. Prefill is unchanged (for example 735 vs 736 tok/s at 128K; 586 tok/s at 1M for Century).
+This session ran about 10% slower than the table above (a background test suite was running), so compare the two columns with each other, not with the earlier table. The deployed build was not rerun at 1M.
+Century gains only where the output copies text from the prompt; JSON, generation and the retrieval answers get no long drafts, and the 1-8% differences there are within this session's run-to-run spread (for example 38.6-44.7 tok/s for the deployed build on generation). Code review loses because long drafts get rejected.
 Method, kernels and raw data: [Project Century benchmarks](docs/PROJECT_CENTURY_BENCHMARKS.md).
 
 ## Detailed Guides

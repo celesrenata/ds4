@@ -129,3 +129,16 @@ The earlier, quieter block (prefill-unscoped build, same decode kernels) measure
 
 ## Full DSpark rerun (`speed-bench/century_draft_bench.sh`): stopped, contaminated
 Started to rerun every DSpark row of the README table (deployed 291819a vs e55f7af width 64, alternated). Stopped after 9 runs: unrelated jobs had started on the machine (an 8-process `key_study.py` NVFP4 study at 2-3 GB and 35-83% CPU per worker, an `inkling2-quality selftest`, git, and macOS `deleted_helper`). Short-prompt prefill fell to 32 tok/s (normally 119) and the deployed build's edit decode to 60 (normally 70). Kept for the record only: `docs/data/century/draft_bench_CONTAMINATED_2025-11-28.jsonl`. Do not cite.
+
+## Full DSpark rerun, 2025-11-29 (valid)
+`speed-bench/century_draft_bench.sh`, deployed 291819a vs e55f7af width 64 (cap 63, controller off), alternated, production proxy and server stopped for the run, AC power. One `inkling2-quality selftest` (about one core) ran throughout; the deployed build measured about 10% below its README figures, so only same-session pairs are compared. The deployed 1M run was skipped as redundant (README: 46.5 tok/s, 5/5). Raw: `docs/data/century/draft_bench_2025-11-29.jsonl`.
+| Prompt | Deployed decode (runs) | Century decode (runs) | Prefill deployed / Century | Retrieval | Output |
+|---|---|---|---|---|---|
+| Code edit | 62.1 (65.3, 57.9, 62.1) | 95.1 (98.5, 87.1, 95.1) | 438 / 443 | | identical |
+| JSON | 53.7 (55.8, 50.2, 53.7) | 51.3 (50.5, 51.3, 53.8) | 135 / 133 | | identical |
+| Generation | 41.2 (38.6, 41.2, 44.7) | 39.1 (38.4, 41.7, 39.1) | 124 / 125 | | identical |
+| Code review | 39.0 (45.4, 36.3, 39.0) | 35.9 (39.2, 34.4, 35.9) | 430 / 424 | | differs |
+| 30K | 45.1 (45.2, 45.1) | 45.3 (45.6, 45.0) | 671 / 678 | 5/5, 5/5 | identical |
+| 128K | 50.7 | 48.2 | 735 / 736 | 5/5 | identical |
+| 1M | (not rerun) | 44.0 | / 586 | 5/5 | |
+Peak RSS (excluding mapped weights): Century +80-85 MB on short prompts (618 vs 536 MB on edit), equal at 30K/128K, 5.7 GB at 1M.
