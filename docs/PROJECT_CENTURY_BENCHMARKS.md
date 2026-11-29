@@ -126,3 +126,6 @@ Desktop load during this block (WindowServer about 46% CPU): every config about 
 | JSON | 52.1 | 51.9 | 52.2 | identical |
 | Generation | 42.4 | 41.9 | 42.4 | identical |
 The earlier, quieter block (prefill-unscoped build, same decode kernels) measured code edit 71.5 / **106.1** / 99.0.
+
+## Full DSpark rerun (`speed-bench/century_draft_bench.sh`): stopped, contaminated
+Started to rerun every DSpark row of the README table (deployed 291819a vs e55f7af width 64, alternated). Stopped after 9 runs: unrelated jobs had started on the machine (an 8-process `key_study.py` NVFP4 study at 2-3 GB and 35-83% CPU per worker, an `inkling2-quality selftest`, git, and macOS `deleted_helper`). Short-prompt prefill fell to 32 tok/s (normally 119) and the deployed build's edit decode to 60 (normally 70). Kept for the record only: `docs/data/century/draft_bench_CONTAMINATED_2025-11-28.jsonl`. Do not cite.
