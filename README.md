@@ -2,113 +2,258 @@
   <img src="logo.svg" alt="DwarfStar logo" width="220">
 </p>
 
-**DwarfStar** aims to be the best way to run a few excellent large
-language models on consumer hardware (that is, hardware that people
-can actually own). To reach this goal, we are building
-a small native inference engine optimized first for
-**DeepSeek V4 Flash** (including the experimental vision model),
-**DeepSeek V4.1 Flash** (Metal, and text inference on CUDA),
-and additionally **GLM 5.2 and 5.3**, **GLM 5.3 Flash** and
-**DeepSeek V4 PRO**, and **Qwen3.8 Flash Next** (Metal and CUDA). The code is self-contained and
-deliberately narrow, not a general GGUF runner: you need to use the
-GGUF files the project produces, that are part of the project
-itself.
+# Celes Renata fork of DwarfStar (ds4)
 
-We test things in integration: model loading, prompt rendering,
-tool calls, KV state, the HTTP server, and the coding agent are built and tested together.
-The repository also includes tools and data for GGUF, imatrix, quality, and speed.
+This is a **fork of Salvatore Sanfilippo's DwarfStar / `ds4`** project, maintained
+by Celes Renata at `github.com/celesrenata/ds4`. It is not a new inference
+engine: it is the same small, native, model-specific C/Metal engine, extended
+with a Metal-first performance line and a set of upstream PR integrations.
 
-## Supported hardware
+The upstream project (`github.com/antirez/ds4`) remains the reference
+implementation. This fork tracks it and adds its own commits on top. The
+README below documents **what this fork actually ships**, what it changes
+relative to upstream, and how its measured performance compares with the
+upstream `ds4` baseline.
 
-* **Metal**, the primary target, on Macs with 64 GB (for Qwen Flash next) and 96 GB or more (for DeepSeek and GLM). Smaller machines can use SSD streaming. SSD streaming is also needed in order to run very large models such as full GLM 5.x (not Flash) on 128GB systems.
-* **NVIDIA CUDA**, the DGX Spark is our main gaol. DwarfStar also supports multi-GPU systems that are not supported by other backends, for instance it can run DeepSeek v4 Flash on Ada Lovelace cards.
-* **ROCm** on Strix Halo systems such as the Framework Desktop.
+## What this fork is
 
-This project would not exist without **llama.cpp and GGML**, make sure to read
-the acknowledgements section, a big thank you to Georgi Gerganov and all the
-other contributors.
+The fork's working line is named `v41-1017-upstream` and its main branch is
+`origin/main`. It focuses on **DeepSeek V4.1 Flash (1017 checkpoint)** on
+**Apple Metal**, while keeping the upstream Flash / PRO / Qwen / GLM code
+paths in the source.
 
-**Model support is intentionally opportunistic**. The project follows the best open
-weights for useful local machine sizes, especially 128 GB laptops and 256/512 GB
-workstations. A model may be removed when a better replacement arrives.
+Two structural facts matter:
 
-# So, what can I do with this software?
+1. **GLM is disabled by default.** The `Makefile` sets `DS4_ENABLE_GLM ?= 0`
+   and the model dispatcher refuses `glm-dsa` / `glm5-next` GGUFs unless
+   the build is re-enabled. This is a deliberate scope reduction, not a
+   deletion: the GLM code is still present and can be compiled back with
+   `make DS4_ENABLE_GLM=1`.
+2. **DeepSeek V4.1 Flash is the primary target.** The fork adds V4.1
+   Metal decode/prefill work, SSD expert streaming, hotlist seeding, live
+   KV rewind, and decode-queue scheduling that upstream does not yet
+   ship on this branch.
 
-* You can run a very capable models in your consumer hardware, a MacBook, a DGX Spark, or a Strix Halo for example. Even if you have not enough RAM, with SSD streaming, you can run it at a decent speed.
-* You can use multiple CUDA cards as a multi-user LLM server. Ada Lovelace, including L40S, is supported: newer models can run here even when their other inference implementations require newer GPUs. Our eight-L40S Flash setup has reached about 126 t/s aggregate generation with 16 sessions.
-* Using two 128 GB Macs connected with RDMA, you can run 4-bit DeepSeek Flash or GLM 5.3 Flash with tensor parallelism. Larger GLM 5.2 quants need larger machines, such as Mac Studios.
-* You can also use pipeline paralellism to glue together multiple systems to sum their RAM and run larger models.
+If you want upstream behavior, use `github.com/antirez/ds4`. If you want
+this fork's Metal-focused V4.1 line, use this repository.
 
-## Motivations
+## Build
 
-* Capable open-weight models now fit on high-end personal machines.
-* DeepSeek V4 Flash and PRO, GLM 5.2, tolerate aggressive routed-expert quantization.
-* Compressed KV caches and fast local SSDs make long contexts practical.
-* The idea of an inference system specialized for a few models.
-
-# AI full disclosure
-
-* This software is developed with **strong assistance from AI coding agents** and with humans leading the ideas, testing, and debugging. We say this openly because it shaped how the project was built. If you are not happy with AI-developed code, this software is not for you. The acknowledgement below is equally important: this would not exist without `llama.cpp` and GGML, largely written by hand.
-
-## Acknowledgements to llama.cpp and GGML
-
-`ds4.c` does not link against GGML, but it **exists thanks to the path opened by the
-llama.cpp project and the kernels, quantization formats, GGUF ecosystem, and hard-won
-engineering knowledge developed there**.
-We are thankful and indebted to [`llama.cpp`](https://github.com/ggml-org/llama.cpp)
-and its contributors. Their implementation, kernels, tests, and design choices were
-an essential reference while building this DeepSeek V4 specific inference path.
-Some source-level pieces are retained or adapted here under the MIT license: GGUF
-quant layouts and tables, CPU quant/dot logic, and certain kernels. For this
-reason, and because we are genuinely grateful, we keep the GGML authors copyright
-notice in our `LICENSE` file.
-
-## Status
-
-The software is currently very fast changing. Consider it beta quality.
-Before each release, a big QA run is executed, however instabilities
-and regressions are definitely possible.
-
-# How to use this project?
-
-I (Salvatore) believe that the way projects should be shipped and used changed because of AI. The main differences today are:
-
-1. With AI, users can modify the software in significant ways with low efforts, costs, and even lacking deep domain knowledge about the task they want to accomplish. For instance, a DwarfStar user with a specific hardware setup can ask a coding agent to improve the inference speed of this software for the specific hardware setup, asking the model to reach the maximum prefill and generation speed without impacting correctness, and also asking to do a deep QA pass.
-2. Similiarly, because of "1", software may be shipped in a different way than before. It must be more a working template for the biggest use cases, without trying to cover every possible setup. If DwarfStar showcases a few good implementations of tensor parallel execution, the code will work as a rail for implementing the same feature in specific conditions, for a new model, and so forth.
-
-So, while this project attempts to be usable for the featured models and the most common hardware setups, I ask you, if you have access to coding agents, to consider using coding agents as an interface to discover the project, make modifications, create personalized setups. This way you can likely do more than what we ship, and certain things that are not documented or implemented, and that you require, are potentially very easy to achieve.
-
-## Start Here
+From the repository root:
 
 ```sh
-git clone https://github.com/antirez/ds4.git
-cd ds4
+make
 ```
 
-Choose your build. The platform guides cover prerequisites, memory sizing,
-and hardware-specific setups:
+On Apple Silicon this builds the Metal engine. Other targets are unchanged
+from upstream:
 
-| Platform guide | Build |
+| Target | Build |
 | --- | --- |
-| [Metal on Apple Silicon](docs/METAL.md) | `make` |
-| [DGX Spark](docs/DGX_SPARK.md) | `make cuda-spark` |
-| [Strix Halo / Framework Desktop](docs/STRIX_HALO.md) | `make strix-halo` |
-| [One or more CUDA cards, including Ada/L40S](docs/CUDA_MULTI_GPU.md) | `make cuda-generic` |
+| Metal on Apple Silicon | `make` |
+| DGX Spark | `make cuda-spark` |
+| Strix Halo / Framework Desktop | `make strix-halo` |
+| One or more CUDA cards | `make cuda-generic` |
 
-For a first run on a 96 or 128 GB machine, download DeepSeek V4 Flash Q2:
+To compile the GLM paths back in:
 
 ```sh
-./download_model.sh ds4f-q2
+make clean
+make DS4_ENABLE_GLM=1
 ```
 
-Downloads go in `gguf/`. Repeat the command to resume an interrupted download.
-Leave memory for the context and runtime buffers as well as the model.
-See [other models](docs/MODELS.md) or use [SSD streaming](docs/SSD_STREAMING.md)
-on a smaller Mac.
+The fork's `docs/GLM_DISABLED.md` explains exactly what is switched off
+(model dispatch, GLM config validators, GLM-only test targets) and how to
+restore it.
 
-## Everyday Use
+## Model focus
 
-Once built and with a model downloaded:
+The fork's tested model line is **DeepSeek V4.1 Flash**, checkpoint 1017:
+
+```sh
+./download_model.sh ds41f-q2
+./ds4 -m gguf/DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix.gguf \
+  --ssd-streaming --ctx 32768
+```
+
+Q2 is the practical starting point on a 128 GB Mac; Q4 needs SSD streaming
+or a 512 GB machine. The fork also keeps upstream Flash (0731), PRO, Qwen3.8
+Flash Next, and GLM 5.3 Flash downloads available, but its own performance
+work is concentrated on V4.1 Flash.
+
+## What the fork changes vs upstream ds4
+
+The fork's commits fall into these groups:
+
+### 1. V4.1 Metal decode scheduling
+
+- **Single-host SSD decode queue** (`DS4_METAL_ENABLE_V41_STREAM_DECODE_QUEUE`,
+  now default-on for single-host non-quality SSD decode). This reuses the
+  bounded Metal command queue across layers instead of waiting at every layer.
+- **Decode timing breakdown** (`DS4_V41_STEP_TIMING`, `DS4_V41_LAYER_TIMING`)
+  for attribution, diagnostic only.
+- **Top-512 decode index scoring**, long-context decode work, and fused
+  island decode paths.
+
+### 2. SSD expert streaming
+
+- **Routing hotlist seeding** (`DS4_METAL_STREAMING_EXPERT_HOTLIST`,
+  `--ssd-streaming-preload-experts N`, `DS4_METAL_STREAMING_EXPERT_AUTO_PRELOAD_CAP=N`).
+  V4.1 seeds its expert cache from a recorded `(layer, expert)` table at session
+  create, clamped to the cache budget. The shipped table records 117,840
+  selections and 9,448 pairs.
+- **Packed expert file** for contiguous expert reads.
+- **Prefetch the next layer's experts during idle disk time**.
+- **Slab residency** was tried and reverted: on an M5 Max 128 GB it gave no
+  win and equal memory.
+
+### 3. KV cache and sessions
+
+- **Continued KV checkpoints** aligned with the prefill chunk schedule
+  (upstream #1340 and #1342), with barrier writes before the rename.
+- **Layer-major prefill chunk boundaries** made saveable (upstream #1345).
+- **Live KV rewind** for rewritten client histories, including GLM-5.3
+  recurrent-state snapshots (`DS4_GLM_REWIND_SLOTS`, `DS4_GLM_REWIND_STRIDE`).
+- **`--kv-cache-cold-anchor last-user`** cuts the cold checkpoint before the
+  prompt's final user turn (upstream #1323).
+
+### 4. Server and agent
+
+- **Image history auto-reduction** (`DS4_VISION_KEEP_IMAGES=N`, 1..1024) and
+  a raised limit of 256 images per request (upstream #1022 / #1245).
+- **Vision client and compaction recovery** checks.
+- **Agent hints** (`/hints on|off`) and reliable file tools/background jobs.
+- **Agent cache string validation** under ASan.
+
+### 5. Metal kernel work
+
+- **TensorOps / M5 Neural Accelerator lift** for routed MoE.
+- **Zero-copy payload spans** (direct write/read into shared Metal buffers).
+- **Double-buffered Q staging** in the LLT kernel.
+- **Per-stream queue overlap** for batched session decode.
+- **Qwen decode/prefill specialization** (M6 tuning separate from DeepSeek
+  and GLM kernel selection).
+
+## Performance: fork vs upstream ds4 baseline
+
+The upstream `ds4` recorded baseline is the DeepSeek V4 Flash Q2 sweep on
+an M5 Max with 128 GB RAM, 2048-token continued-prefill intervals, and 128
+greedy generation tokens per frontier:
+
+| Machine | Context | Prefill | Generation |
+| --- | ---: | ---: | ---: |
+| M5 Max, 128 GB | 2048 | 790.18 t/s | 39.35 t/s |
+| M5 Max, 128 GB | 16384 | 572.53 t/s | 36.14 t/s |
+| M5 Max, 128 GB | 32768 | 557.04 t/s | 34.36 t/s |
+| M5 Max, 128 GB | 65536 | 398.50 t/s | 27.64 t/s |
+| DGX Spark, 128 GB | 2048 | 825.76 t/s | 18.05 t/s |
+| DGX Spark, 128 GB | 16384 | 872.44 t/s | 15.10 t/s |
+| DGX Spark, 128 GB | 32768 | 855.94 t/s | 14.43 t/s |
+| DGX Spark, 128 GB | 65536 | 822.98 t/s | 13.84 t/s |
+
+These are **upstream baselines**, not fork measurements. The fork's own
+measured gains, as recorded in its commits and docs, are:
+
+### V4.1 SSD decode queue (M2 Ultra, 192 GiB)
+
+Historical base (2026-09-13), upstream `bd66c40`:
+
+| Run | Variant | Prefill t/s | Decode t/s (512 tokens) | First token ms | Steady t/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | control | 68.30 | 10.28 | 382.664 | 10.34 |
+| 2 | candidate | 66.55 | 11.36 | 362.478 | 11.43 |
+| 3 | candidate | 68.63 | 11.41 | 370.835 | 11.49 |
+| 4 | control | 68.96 | 10.28 | 404.379 | 10.35 |
+
+Mean 512-token decode: **10.280 → 11.385 t/s (+10.7%)**. All four decoded
+outputs are identical.
+
+Revalidated base (2026-09-14), upstream `a04f46f`:
+
+| Run | Variant | Prefill t/s | Decode t/s | First token ms | Steady t/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | control | 67.40 | 10.13 | 394.734 | 10.19 |
+| 2 | candidate | 66.23 | 11.30 | 330.683 | 11.37 |
+| 3 | candidate | 66.39 | 11.33 | 362.067 | 11.40 |
+| 4 | control | 68.84 | 10.21 | 353.083 | 10.27 |
+
+Mean 512-token decode: **10.170 → 11.315 t/s (+11.3%)**.
+
+Flash-1017 revalidation (2026-10-30), base `ee7e840`, M2 Ultra, 192 GiB,
+`iogpu.wired_limit_mb=0`:
+
+| Run | Switch | Prefill t/s | Decode t/s | Steady decode t/s |
+| --- | --- | ---: | ---: | ---: |
+| 1 | 0 | 57.20 | 10.48 | 10.56 |
+| 2 | 1 | 58.40 | 12.62 | 12.71 |
+| 3 | 1 | 54.56 | 12.29 | 12.38 |
+| 4 | 0 | 60.76 | 11.05 | 11.11 |
+
+Mean decode: **10.765 → 12.455 t/s (+15.7%)**. All four decoded texts are
+byte-identical.
+
+Combined candidate + validation tree (`8da8039`), with slab residency and
+queue enabled, measured decode 16.26 t/s at 2K, 16.14 at 8K, 14.66 at 32K
+(512/128 generated tokens). These are integration observations, not isolated
+gains attributable to one PR.
+
+### Hotlist seeding (M5 Max)
+
+Seeding the V4.1 expert cache from the recorded hotlist raised steady decode
+of a 64-token prompt from **19.8 to 26.7 tokens/s** on an M5 Max, with
+byte-identical greedy output. The seed fills the budget once, roughly seven
+seconds of sequential reads.
+
+### SSD streaming reference (M5 Max, 128 GB)
+
+From the fork's `docs/SSD_STREAMING.md`:
+
+| Model | Initial prefill | Continued prefill | Generation after each |
+| --- | ---: | ---: | ---: |
+| GLM 5.3 Flash Q4_K, 177.77 GiB | 121 t/s | 104 t/s | 11.9 / 14.9 t/s |
+| DeepSeek Flash Vision Exp MXFP4, 145.26 GiB | 300 t/s | 263 t/s | 11.9 / 19.3 t/s |
+
+September 6, 2026. GLM used a 2K prompt and a 1K append; DeepSeek used 8K
+and a 4K append. Both generated 128 tokens at each frontier. DeepSeek's latest
+run uses an 86.2 GiB expert cache and updated eviction priorities; it is not
+directly comparable to the earlier 64-token measurement.
+
+Full GLM 5.3 IQ2_XXS (196.58 GiB) with an 8K context and a 61.35 GiB
+effective expert cache: a 16-token append fell from 30.8 to 2.9 seconds;
+generation afterward rose from 4.09 to 5.11 t/s (three-run medians, 64
+generated tokens). All compared logits and generated text were identical.
+
+### Two-Mac TP (RDMA)
+
+The fork's README records a two-Mac TP table (after the TensorOps routed
+GEMM and queue keepalive):
+
+| Metric | Coordinator | Worker |
+| --- | ---: | ---: |
+| decode, 128-token context | ~47-48 t/s | ~11 t/s |
+| decode, 2048-token context | ~48 t/s | |
+| prefill | ~250 t/s at 128 tokens, ~850 t/s at 2048 | ~10 t/s |
+| startup | ~10 s per Mac (pins its shard) | |
+
+These are fork-specific two-Mac numbers, not upstream single-host baselines.
+
+### What the fork does not claim
+
+The fork's own docs are explicit about limits:
+
+- The decode-queue gain is measured on one host (M2 Ultra) with two
+  observations per arm; it is not a release median or cross-device estimate.
+- The hotlist win is measured on an M5 Max for a short prompt, not every
+  workload.
+- The full `test-deepseek41-metal` suite fails in the upstream router test
+  at `tests/test_deepseek41_metal.c:105`; the fork does not hide it.
+- CUDA/ROCm hardware and full legacy `make test` were not run for the
+  focused V4.1 results.
+- The combined integration tree's numbers are not isolated PR gains.
+
+## Everyday use
+
+The binaries are the same as upstream:
 
 ```sh
 ./ds4
@@ -121,147 +266,39 @@ The default model is `ds4flash.gguf`, a link updated by main-model downloads.
 Pass `-m FILE` to choose explicitly. Commands normally run from the repository
 root; use `--chdir /path/to/ds4` when launching elsewhere.
 
-The server listens at `http://127.0.0.1:8000` by default; see [serving](docs/SERVER.md)
-for API access and multiple sessions.
+The server listens at `http://127.0.0.1:8000` by default. See
+`docs/SERVER.md` for APIs, images, batching, and disk KV caches.
 
-The interactive CLI keeps a multi-turn conversation. Use `/help`, `/read FILE`,
-`/ctx N`, and `/quit`. Ctrl+C interrupts generation and returns to the prompt.
-Run each binary with `--help` for its full options.
+## Detailed guides
 
-### Native coding agent
+The fork keeps the upstream guides, with fork-specific additions:
 
-`ds4-agent` runs inference directly, without a separate HTTP server. It keeps
-the token history and live model state together, shows prefill progress, and
-uses the model's native tool format. DeepSeek and GLM have their own templates.
+- `docs/GLM_DISABLED.md` — what is switched off and how to re-enable GLM.
+- `docs/SSD_STREAMING.md` — hotlist seeding, packed expert reads, CUDA
+  expert-read policy, M5 Max streaming numbers.
+- `docs/SERVER.md` — live KV rewind, image auto-reduction, 256-image limit.
+- `docs/DISTRIBUTED.md` — two-Mac TP/RDMA and pipeline parallelism.
+- `docs/PERFORMANCE.md` — upstream baselines and benchmark commands.
+- `docs/METAL.md`, `docs/MODELS.md`, `docs/QWEN38_FLASH_NEXT.md`,
+  `docs/SPECULATIVE_DECODING.md`, `docs/TESTING.md`, `docs/CLIENTS.md`.
 
-Use `/hints on` for occasional, brief explanations of the programming choices
-behind the work, and `/hints off` to stop them. Changes take effect at the next
-conversation boundary without rebuilding the cached context. New and resumed
-sessions start with hints off.
+## Acknowledgements
 
-Sessions are stored in `~/.ds4/kvcache`:
+The fork inherits DwarfStar's debt to **llama.cpp and GGML**. `ds4.c` does not
+link against GGML, but it exists thanks to the path opened by that project:
+its kernels, quantization formats, GGUF ecosystem, and engineering knowledge.
+Some source-level pieces are retained or adapted under the MIT license.
 
-| Command | Action |
-| --- | --- |
-| `/save` | Save the current session |
-| `/list` | List saved sessions |
-| `/switch <sha>` | Resume a session |
-| `/del <sha>` | Delete a saved session |
-| `/strip <sha>` | Keep text and title, removing the large KV payload |
+The project is developed with strong assistance from AI coding agents, with
+humans leading ideas, testing, and debugging. This is stated openly.
 
-Compatible local KV snapshots avoid rebuilding the prompt. Stripped sessions
-and network TP restores require prefill. Sessions containing images cannot yet
-be saved. Saved conversations and traces may contain private information.
+## Status
 
-For Pi, OpenCode, Codex CLI, or Claude Code, use `ds4-server` instead and follow
-the [client setup guide](docs/CLIENTS.md).
-
-### Models, images, and speculation
-
-[Models and vision](docs/MODELS.md) lists the supported downloads and memory
-requirements. DeepSeek Vision Experimental uses a different checkpoint from
-Flash 0731; GLM 5.3 Flash and Qwen3.8 Flash Next add vision to the same text
-model through a separate encoder.
-
-DeepSeek V4.1 Flash text and vision run on Metal; text also runs on a DGX Spark.
-Q2 runs with SSD streaming on one 128 GB Mac or Spark, or resident across two
-Macs or two Sparks using RDMA. Q4 needs SSD streaming or a 512 GB Mac.
-Engram tables remain on disk in every mode, so use a fast
-local SSD. See the [model guide](docs/MODELS.md#deepseek-v41-flash) for downloads
-and setup.
-
-With the matching encoder passed as `--vision FILE`, use `/read image.png`
-in the CLI or `view_image` in the native agent.
-
-Qwen3.8's smaller Q2 release has **41.73 GiB** of main/MTP weights,
-with imatrix IQ2_XXS gate/up experts and padded Q2_K down projections.
-It is the starting option for 64 GB Macs.
-The GGUF also contains 95.37 GiB of original BF16 n-grams, read directly
-from disk rather than loaded into RAM. Keep it on a fast SSD. Start with 8K context:
-
-```sh
-./download_model.sh qwen38-q2
-./ds4 --ctx 8192 --prefill-chunk 1024
-```
-
-The download fetches one 137.10 GiB file and updates `ds4flash.gguf`.
-Add `--mtp` for speculative decoding. The larger
-`qwen38-q4k` target is also available. Download the optional vision encoder
-with `./download_model.sh qwen38-vision` and pass it with `--vision`.
-See [Qwen setup](docs/QWEN38_FLASH_NEXT.md) for details.
-
-Speculative decoding is opt-in. GLM and Qwen use `--mtp`; V4 Flash DSpark needs a matching
-support GGUF. It can improve generation, but not every workload benefits.
-Read [speculative decoding](docs/SPECULATIVE_DECODING.md) for setup and the
-difference between default opportunistic sampling and `--mtp-exact-sampling`.
-
-### Output and power
-
-Thinking is enabled by default. Use `--nothink` or `/nothink` for direct
-answers, and `--think` or `/think` to enable it again.
-For V4.1, `ds4` and `ds4-agent` also accept
-`--think-level 25` or `/think 25`: 1 to 100 sets the reasoning effort, and
-0 disables thinking. `--think` selects 75, `--think-max` selects 100.
-Changing the level in a conversation rebuilds its cached prefix.
-The normal sampling defaults are temperature 1, top-p 1, and min-p 0.05;
-`--temp 0` selects greedy output.
-
-For DeepSeek V4, `--power N` trades throughput for lower sustained GPU load.
-The default is 100. V4.1 and GLM currently require `--power 100`.
-
-DeepSeek V4 Flash and GLM 5.3 Flash also support directional steering. Load a
-vector with `--dir-steering-file FILE`; `/steer F` adjusts its scale for
-subsequent tokens in a local CLI or agent session, without rebuilding the
-existing KV cache. See [steering documentation](dir-steering/README.md).
-
-`--prefix-file FILE` preloads complete `USER:` / `ASSISTANT:` pairs before
-the live conversation. A turn marker must start a line, roles must alternate,
-and the last turn must be `ASSISTANT:`.
-
-## Capability Evaluation
-
-`ds4-eval` runs embedded capability regression tests against a real GGUF.
-These are DwarfStar integration checks, not official leaderboard scores.
-
-```sh
-./ds4-eval -m ds4flash.gguf --trace /tmp/ds4-eval.txt
-./ds4-eval -m ds4flash.gguf --suite hard-smoke
-./ds4-eval -m ds4flash.gguf --suite hard --retry-incomplete
-```
-
-The default suite is `core`; `--suite all` runs core and hard cases.
-`--list-cases` lists tests without loading a model. `--plain` selects
-non-interactive output, and `--regrade-trace FILE` scores an existing trace
-without generating again. Sources and licenses are in [EVAL_DATA.md](EVAL_DATA.md).
-For inference correctness and release checks, read [testing](docs/TESTING.md).
-
-## Speed
-
-This recorded DeepSeek V4 Flash Q2 sweep uses an M5 Max with 128 GB RAM,
-2048-token continued-prefill intervals, and 128 greedy generation tokens per
-frontier. It is a baseline, not a fresh benchmark of every commit.
-
-![M5 Max Flash Q2 throughput](speed-bench/m5_max_ts.svg)
-
-See [performance and benchmarking](docs/PERFORMANCE.md) for the full numbers,
-DGX Spark results, comparison conditions, and benchmark commands.
-
-## Detailed Guides
-
-- [Models and vision](docs/MODELS.md): Flash, PRO, GLM, Qwen, and matching encoders.
-- [Qwen3.8 Flash Next](docs/QWEN38_FLASH_NEXT.md): model setup, MTP, vision, and validation.
-- [SSD streaming](docs/SSD_STREAMING.md): run larger than RAM and size the cache.
-- [Inference across machines](docs/DISTRIBUTED.md): two-Mac TP/RDMA and layer pipelines.
-- [Speculative decoding](docs/SPECULATIVE_DECODING.md): DSpark, GLM and Qwen MTP, and sampling.
-- [Serving](docs/SERVER.md): APIs, images, batching, and disk KV caches.
-- [Coding agent clients](docs/CLIENTS.md): Pi, OpenCode, Codex CLI, and Claude Code.
-- [Performance](docs/PERFORMANCE.md): reproducible measurements and recorded baselines.
-- [Testing and development](docs/TESTING.md): regression tests, debugging, and model-building tools.
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before sending a pull request.
+This fork is beta quality, like upstream. Before releases, a QA run is
+expected; instabilities and regressions are possible. For inference correctness
+and release checks, read `docs/TESTING.md` and `QA_BEFORE_RELEASES.md`.
 
 ## Logo
 
 The DwarfStar logo was designed by hand by Salvatore Sanfilippo, made more
-graphical with AI, and manually reworked by Ben Gnomino, whose human touch made
-it rock.
+graphical with AI, and manually reworked by Ben Gnomino.
