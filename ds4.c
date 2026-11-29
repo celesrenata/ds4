@@ -43585,7 +43585,19 @@ static bool ds41_attention_low_dense_batch(ds41_gpu_graph *g, const ds4_model *m
         ds4_gpu_tensor *gh = ds4_gpu_tensor_view(g->group_heads, 0, (uint64_t)n * NG * GD * 4u);
         ds4_gpu_tensor *gl = ds4_gpu_tensor_view(g->group_low, 0, (uint64_t)n * NG * RANK * 4u);
         ok = hv && lv && gh && gl && ds4_gpu_dsv41_group_permute(gh, hv, n, NG, GD, false);
-        for (uint32_t gi = 0; ok && gi < NG; gi++) {
+        uint32_t g_first = 0;
+#ifdef __APPLE__
+        /* all eight groups in one dispatch where the cooperative kernel runs (4..8 rows);
+         * otherwise that call computed group 0 and the loop does the rest */
+        static int one_dispatch = -1;
+        if (one_dispatch < 0) one_dispatch = getenv("DS4_METAL_DISABLE_V41_GROUPED_LOW") == NULL;
+        if (ok && one_dispatch && n >= 2) {
+            ds4_gpu_q5_groups_begin(NG);
+            ok = metal_graph_matmul_dense_quant_abs(gl, m, l->attn_output_a, l->attn_output_a->abs_offset, GD, RANK, gh, n);
+            g_first = ds4_gpu_q5_groups_end() ? NG : 1u;
+        }
+#endif
+        for (uint32_t gi = g_first; ok && gi < NG; gi++) {
             ds4_gpu_tensor *x = ds4_gpu_tensor_view(gh, (uint64_t)gi * n * GD * 4u, (uint64_t)n * GD * 4u);
             ds4_gpu_tensor *y = ds4_gpu_tensor_view(gl, (uint64_t)gi * n * RANK * 4u, (uint64_t)n * RANK * 4u);
             ok = x && y && metal_graph_matmul_dense_quant_abs(y, m, l->attn_output_a,
