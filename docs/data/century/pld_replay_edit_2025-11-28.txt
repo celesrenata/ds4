@@ -1,0 +1,65 @@
+## row_ms=19.5
+/tmp/century/ids/prompt_edit.txt prompt 1307 gen 400 | plain 25.2 ms, row 19.5 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |     68     272    100%   3.12     46.9    1.18x
+legacy      7 |     42     294    100%   3.77     47.6    1.20x
+legacy     15 |     22     330     98%   5.26     47.9    1.21x
+legacy     31 |     11     341     98%   6.15     48.3    1.22x
+legacy     63 |      6     378     90%   6.67     45.0    1.13x
+index       4 |     70     280     99%   3.23     46.6    1.17x
+index       7 |     44     308     98%   4.08     47.2    1.19x
+index      15 |     22     330     98%   5.26     47.9    1.21x
+index      31 |     11     341     98%   6.15     48.3    1.22x
+index      63 |      6     378     90%   6.67     45.0    1.13x
+## row_ms=12
+/tmp/century/ids/prompt_edit.txt prompt 1307 gen 400 | plain 25.2 ms, row 12.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |     68     272    100%   3.12     61.6    1.55x
+legacy      7 |     42     294    100%   3.77     64.5    1.63x
+legacy     15 |     22     330     98%   5.26     68.1    1.72x
+legacy     31 |     11     341     98%   6.15     69.8    1.76x
+legacy     63 |      6     378     90%   6.67     66.1    1.67x
+index       4 |     70     280     99%   3.23     61.7    1.55x
+index       7 |     44     308     98%   4.08     64.9    1.63x
+index      15 |     22     330     98%   5.26     68.1    1.72x
+index      31 |     11     341     98%   6.15     69.8    1.76x
+index      63 |      6     378     90%   6.67     66.1    1.67x
+## row_ms=8
+/tmp/century/ids/prompt_edit.txt prompt 1307 gen 400 | plain 25.2 ms, row 8.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |     68     272    100%   3.12     74.1    1.87x
+legacy      7 |     42     294    100%   3.77     79.6    2.01x
+legacy     15 |     22     330     98%   5.26     87.8    2.21x
+legacy     31 |     11     341     98%   6.15     91.6    2.31x
+legacy     63 |      6     378     90%   6.67     88.2    2.22x
+index       4 |     70     280     99%   3.23     74.6    1.88x
+index       7 |     44     308     98%   4.08     81.1    2.04x
+index      15 |     22     330     98%   5.26     87.8    2.21x
+index      31 |     11     341     98%   6.15     91.6    2.31x
+index      63 |      6     378     90%   6.67     88.2    2.22x
+## row_ms=5
+/tmp/century/ids/prompt_edit.txt prompt 1307 gen 400 | plain 25.2 ms, row 5.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |     68     272    100%   3.12     87.2    2.20x
+legacy      7 |     42     294    100%   3.77     96.6    2.43x
+legacy     15 |     22     330     98%   5.26    112.2    2.83x
+legacy     31 |     11     341     98%   6.15    119.7    3.02x
+legacy     63 |      6     378     90%   6.67    117.6    2.96x
+index       4 |     70     280     99%   3.23     88.4    2.23x
+index       7 |     44     308     98%   4.08     99.8    2.51x
+index      15 |     22     330     98%   5.26    112.2    2.83x
+index      31 |     11     341     98%   6.15    119.7    3.02x
+index      63 |      6     378     90%   6.67    117.6    2.96x
+## row_ms=3
+/tmp/century/ids/prompt_edit.txt prompt 1307 gen 400 | plain 25.2 ms, row 3.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |     68     272    100%   3.12     99.0    2.49x
+legacy      7 |     42     294    100%   3.77    112.6    2.84x
+legacy     15 |     22     330     98%   5.26    137.7    3.47x
+legacy     31 |     11     341     98%   6.15    150.3    3.79x
+legacy     63 |      6     378     90%   6.67    151.2    3.81x
+index       4 |     70     280     99%   3.23    100.9    2.54x
+index       7 |     44     308     98%   4.08    117.9    2.97x
+index      15 |     22     330     98%   5.26    137.7    3.47x
+index      31 |     11     341     98%   6.15    150.3    3.79x
+index      63 |      6     378     90%   6.67    151.2    3.81x
