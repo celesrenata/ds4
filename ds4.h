@@ -1,5 +1,11 @@
 #ifndef DS4_H
 #define DS4_H
+/* Largest block a speculative cycle can commit; sizes the callers' accepted-token buffers.
+ * Follows the verify width (-DDS4_VERIFY_WIDTH=N for wide-verify experiments). */
+#ifndef DS4_VERIFY_WIDTH
+#define DS4_VERIFY_WIDTH 8
+#endif
+#define DS4_SPEC_ACCEPT_MAX (DS4_VERIFY_WIDTH > 16 ? DS4_VERIFY_WIDTH + 1 : 17)
 
 #include <stdbool.h>
 #include <stddef.h>
