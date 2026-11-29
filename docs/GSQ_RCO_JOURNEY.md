@@ -327,3 +327,25 @@ Outcome of the outside-review list:
 - Phase 1, the long-context KL investigation, is not started.
 - The functional 1M-context gate is not re-run: the run was stopped when the machine fell to battery, so it produced no result.
 - Production is stopped (owner's request) and still on 392b0be.
+
+## 2025-11-28 Remaining speedups: items 3-6 (nothing kept)
+Measured on AC power with an idle desktop (plain decode 40-42 tok/s on prompt2). Patches for the rejected experiments are kept outside the repo.
+### Item 3, drafter forward
+- On JSON, proposal is about 450 ms of 4.5 s speculative time and verify about 4.0 s, so the drafter caps item 3 at about 10%.
+- Per draft: seed 0.77, embed 0.21, stages 4.55, head 1.66 ms. The 5-row Q5_K head runs at 274 GB/s (1.33 ms; one row 0.68 ms).
+- Rejected: a decode-once Q8_0 kernel for 2-8 rows (stages 4.55 -> 4.56-5.6 ms, verify slower, also after unrolling); batched drafter attention output and a GPU-resident Markov chain (both neutral).
+### Item 4, adaptive confidence
+- Confidence sweep 0.4-0.8 (two runs each): 0.6 (the Metal default) is best or within noise on edit, generation and JSON; the best per-prompt choice gains about 1-2% on JSON only. No controller built.
+- Longer scheduler pauses (`DS4_DSPARK_SCHEDULER_NO_DRAFT_SKIP` 6/10, `DS4_DSPARK_SCHEDULER_SKIP` 6) do not bring review up to plain (35.7-37.6 vs 39) and move the code prompts either way.
+- The scheduler keeps timing-based decisions opt-in for reproducible greedy output; any controller should be count-based.
+### Item 5, DSpark-mode overhead without drafting
+- With drafting paused, decode is 40.2 vs 40.5 tok/s plain (medians of three, about 0.7%, within noise). The per-token capture is nine small dispatches. The earlier 2.3% no longer reproduces.
+- Review loses to plain because 59 of 133 cycles ran the drafter and drafted nothing, and the rest accepted 0.93 tokens per cycle.
+### Item 6, verify cost
+- A 6-row verify is about 80 ms (3.3 plain steps). Per layer the grouped routed MoE takes about 540 us (gate/up) + 380 us (down), about 40 ms per verify.
+- 36 (token, expert) pairs hit 21.1 distinct experts on average (1.71 tokens per expert; from `DS4_V41_ROUTE_LOG` over plain decode).
+- The grouped kernels do not respond to rows per simdgroup (1/2/4/8), simdgroups per threadgroup (2/4/8), the IQ1_M grid in threadgroup memory, activation addresses, accumulator size, computing one token per expert, unrolling, two wide fake loads instead of six small ones, or software-pipelined loads.
+- `speed-bench/apple10/scatter_bw.m`: expert-sized chunks scattered over the mmapped model read at 579 GB/s, so placement and TLB are not the limit.
+- Wall-clock (`DS4_TEST_CODER_BENCH`): the single-token IQ1_M decode kernel reads about 209 GB/s even with cache-hot weights; one grouped expert with 5 tokens costs 78 us for gate/up.
+- Conclusion: verify MoE costs distinct experts times the per-expert IQ unpack cost, the same arithmetic limit as plain decode. Extra tokens per expert are nearly free. Only a cheaper IQ unpack (shared with plain decode) or fewer distinct experts would lower it.
+- `xctrace` cannot select a GPU counter profile from the command line (only "RT Unit Active" is recorded); limiter counters need the Instruments GUI.
