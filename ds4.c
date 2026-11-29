@@ -48,6 +48,7 @@
 #include "ds4_image.h"
 #include "ds4_engram.h"
 #include "ds4_tokidx.h"
+#include "ds4_specctl.h"
 #include "ds4_tp.h"
 #if !defined(DS4_NO_GPU)
 #define DS4_HAS_DEEPSEEK41_GPU 1
@@ -65468,6 +65469,9 @@ struct ds4_session {
     bool dspark_last_confidence0_valid;
     ds4_dspark_spec_stats dspark_stats;
     ds4_tokidx *pld_idx; /* full-context prompt-lookup index, lazily built */
+    ds4_specctl pld_ctl; /* adaptive draft-length controller (DS4_DSPARK_PLD_CTL=1) */
+    bool pld_ctl_ready;
+    uint32_t pld_last_run;
 #endif
     uint64_t mtp_probe_total;
     uint64_t mtp_probe_hit;
@@ -91146,8 +91150,21 @@ static uint32_t ds41_pld_propose(const ds4_session *s, int first_token, int *out
             ds4_tokidx *ix = ms->pld_idx;
             if (len > ix->cap || ds4_tokidx_sync(ix, v, len) != 0) return 0;
             ds4_tokidx_append(ix, (uint32_t)first_token);
-            const uint32_t c = ds4_tokidx_propose(ix, out, kmax, (uint32_t)min_run, 64u, NULL);
+            static int ctl_on = -1;
+            if (ctl_on < 0) { const char *x = getenv("DS4_DSPARK_PLD_CTL"); ctl_on = x && strcmp(x, "0") != 0; }
+            ds4_tokidx_hit hit;
+            uint32_t c = ds4_tokidx_propose(ix, out, kmax, ctl_on ? 4u : (uint32_t)min_run, 64u, &hit);
             ds4_tokidx_truncate(ix, len);
+            ms->pld_last_run = 0;
+            if (ctl_on && c) {
+                if (!ms->pld_ctl_ready) {
+                    const char *pm = getenv("DS4_DSPARK_CTL_PLAIN_MS"), *rm = getenv("DS4_DSPARK_CTL_ROW_MS");
+                    ds4_specctl_init(&ms->pld_ctl, pm ? (float)atof(pm) : 25.2f, rm ? (float)atof(rm) : 12.0f);
+                    ms->pld_ctl_ready = true;
+                }
+                c = ds4_specctl_choose(&ms->pld_ctl, hit.run, c, NULL);
+                if (c) ms->pld_last_run = hit.run;
+            }
             return c;
         }
     }
@@ -91325,6 +91342,7 @@ static int ds41_session_speculate(ds4_session *s, int first_token, int cap, int 
         accepted[i] = tokens[i];
     }
     const uint32_t accepted_drafts = keep - 1u;
+    if (pld && s->pld_last_run && s->pld_ctl_ready) ds4_specctl_note(&s->pld_ctl, s->pld_last_run, count - 1u, accepted_drafts);
     ds4_session_dspark_scheduler_note(s, accepted_drafts, false, 0.0);
     if (stats) {
         s->dspark_stats.verify_ms += (now_sec() - proposed) * 1000;

@@ -1,0 +1,224 @@
+## row_ms=19.5
+/tmp/century/ids/prompt_edit.txt prompt 1307 gen 400 | plain 25.2 ms, row 19.5 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |     68     272    100%   3.12     46.9    1.18x
+legacy      7 |     42     294    100%   3.77     47.6    1.20x
+legacy     15 |     22     330     98%   5.26     47.9    1.21x
+legacy     31 |     11     341     98%   6.15     48.3    1.22x
+legacy     63 |      6     378     90%   6.67     45.0    1.13x
+index       4 |     70     280     99%   3.23     46.6    1.17x
+index       7 |     44     308     98%   4.08     47.2    1.19x
+index      15 |     22     330     98%   5.26     47.9    1.21x
+index      31 |     11     341     98%   6.15     48.3    1.22x
+index      63 |      6     378     90%   6.67     45.0    1.13x
+ctl        63 |     24     324     97%   4.65     47.1    1.19x
+## row_ms=19.5
+/tmp/century/ids/prompt_json.txt prompt 88 gen 315 | plain 25.2 ms, row 19.5 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      1       4    100%   1.01     39.8    1.00x
+legacy      7 |      1       7     57%   1.01     39.5    1.00x
+legacy     15 |      1      15     27%   1.01     38.7    0.98x
+legacy     31 |      1      31     13%   1.01     37.3    0.94x
+legacy     63 |      1      63      6%   1.01     34.7    0.88x
+index       4 |      1       4    100%   1.01     39.8    1.00x
+index       7 |      1       7     57%   1.01     39.5    1.00x
+index      15 |      1      15     27%   1.01     38.7    0.98x
+index      31 |      1      31     13%   1.01     37.3    0.94x
+index      63 |      1      63      6%   1.01     34.7    0.88x
+ctl        63 |      0       0      0%   1.00     39.7    1.00x
+## row_ms=19.5
+/tmp/century/ids/prompt2.txt prompt 2939 gen 400 | plain 25.2 ms, row 19.5 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      0       0      0%   1.00     39.7    1.00x
+legacy      7 |      0       0      0%   1.00     39.7    1.00x
+legacy     15 |      0       0      0%   1.00     39.7    1.00x
+legacy     31 |      0       0      0%   1.00     39.7    1.00x
+legacy     63 |      0       0      0%   1.00     39.7    1.00x
+index       4 |      0       0      0%   1.00     39.7    1.00x
+index       7 |      0       0      0%   1.00     39.7    1.00x
+index      15 |      0       0      0%   1.00     39.7    1.00x
+index      31 |      0       0      0%   1.00     39.7    1.00x
+index      63 |      0       0      0%   1.00     39.7    1.00x
+ctl        63 |      0       0      0%   1.00     39.7    1.00x
+## row_ms=19.5
+/tmp/century/ids/prompt_gen.txt prompt 69 gen 400 | plain 25.2 ms, row 19.5 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      0       0      0%   1.00     39.7    1.00x
+legacy      7 |      0       0      0%   1.00     39.7    1.00x
+legacy     15 |      0       0      0%   1.00     39.7    1.00x
+legacy     31 |      0       0      0%   1.00     39.7    1.00x
+legacy     63 |      0       0      0%   1.00     39.7    1.00x
+index       4 |      0       0      0%   1.00     39.7    1.00x
+index       7 |      0       0      0%   1.00     39.7    1.00x
+index      15 |      0       0      0%   1.00     39.7    1.00x
+index      31 |      0       0      0%   1.00     39.7    1.00x
+index      63 |      0       0      0%   1.00     39.7    1.00x
+ctl        63 |      0       0      0%   1.00     39.7    1.00x
+## row_ms=12
+/tmp/century/ids/prompt_edit.txt prompt 1307 gen 400 | plain 25.2 ms, row 12.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |     68     272    100%   3.12     61.6    1.55x
+legacy      7 |     42     294    100%   3.77     64.5    1.63x
+legacy     15 |     22     330     98%   5.26     68.1    1.72x
+legacy     31 |     11     341     98%   6.15     69.8    1.76x
+legacy     63 |      6     378     90%   6.67     66.1    1.67x
+index       4 |     70     280     99%   3.23     61.7    1.55x
+index       7 |     44     308     98%   4.08     64.9    1.63x
+index      15 |     22     330     98%   5.26     68.1    1.72x
+index      31 |     11     341     98%   6.15     69.8    1.76x
+index      63 |      6     378     90%   6.67     66.1    1.67x
+ctl        63 |     20     384     89%   6.67     65.4    1.65x
+## row_ms=12
+/tmp/century/ids/prompt_json.txt prompt 88 gen 315 | plain 25.2 ms, row 12.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      1       4    100%   1.01     39.9    1.01x
+legacy      7 |      1       7     57%   1.01     39.8    1.00x
+legacy     15 |      1      15     27%   1.01     39.3    0.99x
+legacy     31 |      1      31     13%   1.01     38.4    0.97x
+legacy     63 |      1      63      6%   1.01     36.7    0.92x
+index       4 |      1       4    100%   1.01     39.9    1.01x
+index       7 |      1       7     57%   1.01     39.8    1.00x
+index      15 |      1      15     27%   1.01     39.3    0.99x
+index      31 |      1      31     13%   1.01     38.4    0.97x
+index      63 |      1      63      6%   1.01     36.7    0.92x
+ctl        63 |      1       1      0%   1.00     39.6    1.00x
+## row_ms=12
+/tmp/century/ids/prompt2.txt prompt 2939 gen 400 | plain 25.2 ms, row 12.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      0       0      0%   1.00     39.7    1.00x
+legacy      7 |      0       0      0%   1.00     39.7    1.00x
+legacy     15 |      0       0      0%   1.00     39.7    1.00x
+legacy     31 |      0       0      0%   1.00     39.7    1.00x
+legacy     63 |      0       0      0%   1.00     39.7    1.00x
+index       4 |      0       0      0%   1.00     39.7    1.00x
+index       7 |      0       0      0%   1.00     39.7    1.00x
+index      15 |      0       0      0%   1.00     39.7    1.00x
+index      31 |      0       0      0%   1.00     39.7    1.00x
+index      63 |      0       0      0%   1.00     39.7    1.00x
+ctl        63 |      0       0      0%   1.00     39.7    1.00x
+## row_ms=12
+/tmp/century/ids/prompt_gen.txt prompt 69 gen 400 | plain 25.2 ms, row 12.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      0       0      0%   1.00     39.7    1.00x
+legacy      7 |      0       0      0%   1.00     39.7    1.00x
+legacy     15 |      0       0      0%   1.00     39.7    1.00x
+legacy     31 |      0       0      0%   1.00     39.7    1.00x
+legacy     63 |      0       0      0%   1.00     39.7    1.00x
+index       4 |      0       0      0%   1.00     39.7    1.00x
+index       7 |      0       0      0%   1.00     39.7    1.00x
+index      15 |      0       0      0%   1.00     39.7    1.00x
+index      31 |      0       0      0%   1.00     39.7    1.00x
+index      63 |      0       0      0%   1.00     39.7    1.00x
+ctl        63 |      0       0      0%   1.00     39.7    1.00x
+## row_ms=8
+/tmp/century/ids/prompt_edit.txt prompt 1307 gen 400 | plain 25.2 ms, row 8.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |     68     272    100%   3.12     74.1    1.87x
+legacy      7 |     42     294    100%   3.77     79.6    2.01x
+legacy     15 |     22     330     98%   5.26     87.8    2.21x
+legacy     31 |     11     341     98%   6.15     91.6    2.31x
+legacy     63 |      6     378     90%   6.67     88.2    2.22x
+index       4 |     70     280     99%   3.23     74.6    1.88x
+index       7 |     44     308     98%   4.08     81.1    2.04x
+index      15 |     22     330     98%   5.26     87.8    2.21x
+index      31 |     11     341     98%   6.15     91.6    2.31x
+index      63 |      6     378     90%   6.67     88.2    2.22x
+ctl        63 |     24     403     89%  10.00     94.5    2.38x
+## row_ms=8
+/tmp/century/ids/prompt_json.txt prompt 88 gen 315 | plain 25.2 ms, row 8.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      1       4    100%   1.01     40.0    1.01x
+legacy      7 |      1       7     57%   1.01     39.9    1.01x
+legacy     15 |      1      15     27%   1.01     39.6    1.00x
+legacy     31 |      1      31     13%   1.01     39.0    0.98x
+legacy     63 |      1      63      6%   1.01     37.8    0.95x
+index       4 |      1       4    100%   1.01     40.0    1.01x
+index       7 |      1       7     57%   1.01     39.9    1.01x
+index      15 |      1      15     27%   1.01     39.6    1.00x
+index      31 |      1      31     13%   1.01     39.0    0.98x
+index      63 |      1      63      6%   1.01     37.8    0.95x
+ctl        63 |     62     105     82%   1.38     47.6    1.20x
+## row_ms=8
+/tmp/century/ids/prompt2.txt prompt 2939 gen 400 | plain 25.2 ms, row 8.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      0       0      0%   1.00     39.7    1.00x
+legacy      7 |      0       0      0%   1.00     39.7    1.00x
+legacy     15 |      0       0      0%   1.00     39.7    1.00x
+legacy     31 |      0       0      0%   1.00     39.7    1.00x
+legacy     63 |      0       0      0%   1.00     39.7    1.00x
+index       4 |      0       0      0%   1.00     39.7    1.00x
+index       7 |      0       0      0%   1.00     39.7    1.00x
+index      15 |      0       0      0%   1.00     39.7    1.00x
+index      31 |      0       0      0%   1.00     39.7    1.00x
+index      63 |      0       0      0%   1.00     39.7    1.00x
+ctl        63 |      1       1      0%   1.00     39.7    1.00x
+## row_ms=8
+/tmp/century/ids/prompt_gen.txt prompt 69 gen 400 | plain 25.2 ms, row 8.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      0       0      0%   1.00     39.7    1.00x
+legacy      7 |      0       0      0%   1.00     39.7    1.00x
+legacy     15 |      0       0      0%   1.00     39.7    1.00x
+legacy     31 |      0       0      0%   1.00     39.7    1.00x
+legacy     63 |      0       0      0%   1.00     39.7    1.00x
+index       4 |      0       0      0%   1.00     39.7    1.00x
+index       7 |      0       0      0%   1.00     39.7    1.00x
+index      15 |      0       0      0%   1.00     39.7    1.00x
+index      31 |      0       0      0%   1.00     39.7    1.00x
+index      63 |      0       0      0%   1.00     39.7    1.00x
+ctl        63 |      6      12     67%   1.02     40.1    1.01x
+## row_ms=5
+/tmp/century/ids/prompt_edit.txt prompt 1307 gen 400 | plain 25.2 ms, row 5.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |     68     272    100%   3.12     87.2    2.20x
+legacy      7 |     42     294    100%   3.77     96.6    2.43x
+legacy     15 |     22     330     98%   5.26    112.2    2.83x
+legacy     31 |     11     341     98%   6.15    119.7    3.02x
+legacy     63 |      6     378     90%   6.67    117.6    2.96x
+index       4 |     70     280     99%   3.23     88.4    2.23x
+index       7 |     44     308     98%   4.08     99.8    2.51x
+index      15 |     22     330     98%   5.26    112.2    2.83x
+index      31 |     11     341     98%   6.15    119.7    3.02x
+index      63 |      6     378     90%   6.67    117.6    2.96x
+ctl        63 |     20     414     88%  11.11    134.4    3.39x
+## row_ms=5
+/tmp/century/ids/prompt_json.txt prompt 88 gen 315 | plain 25.2 ms, row 5.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      1       4    100%   1.01     40.1    1.01x
+legacy      7 |      1       7     57%   1.01     40.0    1.01x
+legacy     15 |      1      15     27%   1.01     39.8    1.00x
+legacy     31 |      1      31     13%   1.01     39.4    0.99x
+legacy     63 |      1      63      6%   1.01     38.6    0.97x
+index       4 |      1       4    100%   1.01     40.1    1.01x
+index       7 |      1       7     57%   1.01     40.0    1.01x
+index      15 |      1      15     27%   1.01     39.8    1.00x
+index      31 |      1      31     13%   1.01     39.4    0.99x
+index      63 |      1      63      6%   1.01     38.6    0.97x
+ctl        63 |     40     151     72%   1.52     52.8    1.33x
+## row_ms=5
+/tmp/century/ids/prompt2.txt prompt 2939 gen 400 | plain 25.2 ms, row 5.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      0       0      0%   1.00     39.7    1.00x
+legacy      7 |      0       0      0%   1.00     39.7    1.00x
+legacy     15 |      0       0      0%   1.00     39.7    1.00x
+legacy     31 |      0       0      0%   1.00     39.7    1.00x
+legacy     63 |      0       0      0%   1.00     39.7    1.00x
+index       4 |      0       0      0%   1.00     39.7    1.00x
+index       7 |      0       0      0%   1.00     39.7    1.00x
+index      15 |      0       0      0%   1.00     39.7    1.00x
+index      31 |      0       0      0%   1.00     39.7    1.00x
+index      63 |      0       0      0%   1.00     39.7    1.00x
+ctl        63 |      1       1      0%   1.00     39.7    1.00x
+## row_ms=5
+/tmp/century/ids/prompt_gen.txt prompt 69 gen 400 | plain 25.2 ms, row 5.0 ms, min_run 24
+proposer  cap | cycles drafted  accept tok/cy  est t/s vs plain
+legacy      4 |      0       0      0%   1.00     39.7    1.00x
+legacy      7 |      0       0      0%   1.00     39.7    1.00x
+legacy     15 |      0       0      0%   1.00     39.7    1.00x
+legacy     31 |      0       0      0%   1.00     39.7    1.00x
+legacy     63 |      0       0      0%   1.00     39.7    1.00x
+index       4 |      0       0      0%   1.00     39.7    1.00x
+index       7 |      0       0      0%   1.00     39.7    1.00x
+index      15 |      0       0      0%   1.00     39.7    1.00x
+index      31 |      0       0      0%   1.00     39.7    1.00x
+index      63 |      0       0      0%   1.00     39.7    1.00x
+ctl        63 |      5      13     69%   1.02     40.3    1.02x
