@@ -15,8 +15,12 @@ Decode speed, tokens per second:
 | | Plain | DSpark | Century (experimental) |
 |---|---|---|---|
 | Code edits | 43 | 70 | **about 100** |
-| Other coding and tool calls | 43 | 45-57 | same as DSpark |
+| Tool calls | 44 | 57 | same as DSpark |
+| Code generation | 44 | 47 | same as DSpark |
+| Code review | 43 | 45 | 41 |
 | 1M-token context | 38 | 47 | same as DSpark |
+
+Prompt processing runs at 470-840 tok/s.
 
 ## Set up
 
