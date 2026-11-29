@@ -1,0 +1,8 @@
+Real prompt-lookup drafts (ds4_tokidx, controller off), edit prompt (1,307 tokens), 380 generated tokens, greedy --nothink, -c 8192,
+DSpark drafter loaded, AC power, build /tmp/century/w64 (-DDS4_VERIFY_WIDTH=64) from 9bcd6a1 + accepted-buffer fix, 4 alternating pairs.
+pair 1 cap 7: 64.92   cap 63: 95.02
+pair 2 cap 7: 65.01   cap 63: 95.87
+pair 3 cap 7: 64.32   cap 63: 98.90
+pair 4 cap 7: 64.99   cap 63: 98.37
+Output byte-identical between cap 7 and cap 63 in all four pairs.
+Single runs, caps 7/15/31/63 (320 tokens, ctl off): 77.03 / 59.87 / 81.49 / 100.34

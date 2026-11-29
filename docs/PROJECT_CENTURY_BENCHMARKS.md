@@ -38,3 +38,34 @@ The controller (`DS4_DSPARK_PLD_CTL=1`, opt-in) learns per run-length bucket and
 | 5 | 2.43x / 3.02x | 3.39x | 0.99x | 1.33x |
 Generation and review prompts: no usable drafts either way (1.00x).
 Reading: the controller costs up to 3% against the best fixed cap while rows are expensive (it must learn), never loses to plain decode, and gains as rows get cheaper. It also finds JSON key-repeat drafts worth taking once rows cost 8 ms or less. Row costs `DS4_DSPARK_CTL_PLAIN_MS` / `DS4_DSPARK_CTL_ROW_MS` default to 25.2 / 12 and must be calibrated from the measured width curve before it becomes the default. Unit tests: `make test-specctl`.
+
+## First GPU session (2025-11-28, AC power, engine = Century commits on c144900, production server stopped)
+Checks: `kernel_ds4_argmax_rows` equals the host argmax on all cases (`make test-gpu-argmax-rows`). Edit-prompt output is byte-identical with the index vs the legacy scan and with `DS4_VERIFY_GPU_ARGMAX=1` vs off. The argmax speed effect is inside run noise on this prompt (75.2 / 72.8 / 75.6 tok/s, single runs); not yet shown.
+
+### Verification width curve, ORACLE drafts (verifier ceiling, not production throughput)
+Edit prompt, 320 tokens, drafts taken from captured greedy output, every draft accepted (mean accepted = W-1 at every width, so the wide verifier reproduces the greedy tokens). One run per width. Raw: `docs/data/century/width_sweep_oracle_edit_2025-11-28.jsonl`.
+| Rows W | Decode tok/s | Verify ms per cycle | Peak RSS MB |
+|---|---|---|---|
+| 1 (plain) | 45.1 | | 520 |
+| 2 | 48.5 | 41 | 518 |
+| 4 | 57.3 | 70 | 522 |
+| 6 | 61.2 | 98 | 524 |
+| 8 | 74.0 | 108 | 527 |
+| 9 | 44.7 | 202 | 529 |
+| 12 | 55.5 | 218 | 534 |
+| 16 | 60.2 | 266 | 538 |
+| 20 | 66.1 | 302 | 548 |
+| 24 | 69.2 | 348 | 550 |
+| 32 | 98.7 | 324 | 562 |
+| 48 | 91.3 | 527 | 587 |
+| 64 | 119.6 | 535 | 607 |
+Findings: (1) marginal row cost is about 5 ms between 6 and 8 rows, then a cliff at 9 rows (+94 ms), where the 2-8 row kernels (expert dedup, small-batch Q5_K) stop applying; (2) beyond the cliff the cost is about 11-12 ms per row until 24 rows, then a second regime from 32 rows (324 ms for 32, 535 ms for 64, about 8 ms per row marginal) where the prefill-class kernels take over; (3) memory grows about 1.4 MB per verify row. Widths 9-24 are slower than 8 rows. The oracle number at 64 rows (119.6) is a ceiling.
+
+### Real drafts: prompt-lookup cap 7 vs 63 (the 8-row limit lifted)
+Edit prompt, 380 tokens, index drafts, 4 alternating pairs, output byte-identical in every pair. Raw: `docs/data/century/pld_cap_ab_edit_2025-11-28.txt`.
+| Cap | Decode tok/s (4 runs) | Mean |
+|---|---|---|
+| 7 (current) | 64.9, 65.0, 64.3, 65.0 | 64.8 |
+| 63 (64-row verify) | 95.0, 95.9, 98.9, 98.4 | 96.9 (+49%) |
+Single runs at caps 15 / 31: 59.9 / 81.5. The linear-cost controller (`DS4_DSPARK_PLD_CTL=1`) lost at every cap (71-72 tok/s at cap 63) because the real cost curve is not linear: it needs the measured cost table.
+Scope: one 1.3K-token edit prompt where the output copies the source. This does not yet show a general coding gain.
