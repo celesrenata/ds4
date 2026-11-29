@@ -5,6 +5,7 @@
  *   pld_replay IDFILE [plain_ms row_ms min_run]
  * IDFILE: line 1 prompt token ids, line 2 greedy continuation ids. */
 #include "../ds4_tokidx.h"
+#include "../ds4_specctl.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,8 +47,9 @@ int main(int argc, char **argv) {
     printf("%s prompt %u gen %u | plain %.1f ms, row %.1f ms, min_run %u\n", argv[1], np, ng, plain, row, min_run);
     printf("%-8s %4s | %6s %7s %7s %6s %8s %8s\n", "proposer", "cap", "cycles", "drafted", "accept", "tok/cy", "est t/s", "vs plain");
     const uint32_t caps[] = {4, 7, 15, 31, 63};
-    for (int which = 0; which < 2; which++) for (unsigned ci = 0; ci < 5; ci++) {
-        uint32_t kmax = caps[ci], cap = np + ng + 16;
+    for (int which = 0; which < 3; which++) for (unsigned ci = 0; ci < (which == 2 ? 1u : 5u); ci++) {
+        uint32_t kmax = which == 2 ? 63u : caps[ci], cap = np + ng + 16;
+        ds4_specctl ctl; ds4_specctl_init(&ctl, (float)plain, (float)row); uint32_t cur_run = 0, cur_k = 0;
         uint32_t *hist = malloc(cap * 4); memcpy(hist, pr, np * 4);
         uint32_t H = np, i = 0, cycles = 0, drafted = 0, acc = 0;
         double t = 0; ds4_tokidx ix; ds4_tokidx_init(&ix, cap);
@@ -59,17 +61,22 @@ int main(int argc, char **argv) {
              * the live engine; mimic that: history includes it, the draft follows it */
             hist[H] = gen[i];
             if (which == 0) c = legacy(hist, H + 1, d, kmax, min_run);
-            else { ds4_tokidx_append(&ix, gen[i]); c = ds4_tokidx_propose(&ix, d, kmax, min_run, 64, NULL); ds4_tokidx_truncate(&ix, H); }
+            else {
+                ds4_tokidx_hit hit; ds4_tokidx_append(&ix, gen[i]);
+                c = ds4_tokidx_propose(&ix, d, kmax, which == 2 ? 4u : min_run, 64, &hit);
+                ds4_tokidx_truncate(&ix, H);
+                if (which == 2 && c) { cur_run = hit.run; c = ds4_specctl_choose(&ctl, hit.run, c, NULL); cur_k = c; }
+            }
             uint32_t a = 0;
             while (a < c && i + 1 + a < ng && (uint32_t)d[a] == gen[i + 1 + a]) a++;
-            if (c) { t += plain + row * c; cycles++; drafted += c; acc += a; }
+            if (c) { t += plain + row * c; cycles++; drafted += c; acc += a; if (which == 2) ds4_specctl_note(&ctl, cur_run, cur_k, a); }
             else t += plain;
             uint32_t commit = 1 + a; if (i + commit > ng) commit = ng - i;
             for (uint32_t k = 0; k < commit; k++) { hist[H] = gen[i + k]; ds4_tokidx_append(&ix, gen[i + k]); H++; }
             i += commit;
         }
         double tps = ng / t * 1000.0;
-        printf("%-8s %4u | %6u %7u %6.0f%% %6.2f %8.1f %7.2fx\n", which ? "index" : "legacy", kmax, cycles, drafted,
+        printf("%-8s %4u | %6u %7u %6.0f%% %6.2f %8.1f %7.2fx\n", which == 2 ? "ctl" : which ? "index" : "legacy", kmax, cycles, drafted,
                drafted ? 100.0 * acc / drafted : 0.0, (double)ng / (cycles + (ng - (acc + cycles)) ), tps, tps / (1000.0 / plain));
         ds4_tokidx_free(&ix); free(hist);
     }
