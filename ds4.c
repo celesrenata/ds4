@@ -47,6 +47,7 @@
 #include "ds4_distributed.h"
 #include "ds4_image.h"
 #include "ds4_engram.h"
+#include "ds4_tokidx.h"
 #include "ds4_tp.h"
 #if !defined(DS4_NO_GPU)
 #define DS4_HAS_DEEPSEEK41_GPU 1
@@ -65466,6 +65467,7 @@ struct ds4_session {
     bool dspark_sched_bypass;
     bool dspark_last_confidence0_valid;
     ds4_dspark_spec_stats dspark_stats;
+    ds4_tokidx *pld_idx; /* full-context prompt-lookup index, lazily built */
 #endif
     uint64_t mtp_probe_total;
     uint64_t mtp_probe_hit;
@@ -79472,6 +79474,9 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
 
 void ds4_session_free(ds4_session *s) {
     if (!s) return;
+#ifndef DS4_NO_GPU
+    if (s->pld_idx) { ds4_tokidx_free(s->pld_idx); free(s->pld_idx); s->pld_idx = NULL; }
+#endif
     if (s->glm_reserved_graph_bytes && s->engine) {
         s->engine->glm_session_graph_bytes -= s->glm_reserved_graph_bytes;
         s->engine->glm_session_count--;
@@ -91126,6 +91131,26 @@ static uint32_t ds41_pld_propose(const ds4_session *s, int first_token, int *out
     const int *v = s->checkpoint.v;
     const uint32_t len = s->checkpoint.len > 0 ? (uint32_t)s->checkpoint.len : 0u, H = len + 1u;
     if (!on || !v || kmax == 0 || H < 16u) return 0;
+    static int use_idx = -1;
+    if (use_idx < 0) { const char *x = getenv("DS4_DSPARK_PLD_INDEX"); use_idx = !x || strcmp(x, "0") != 0; }
+    if (use_idx) {
+        /* full-context index: longest matching run wins, most recent breaks ties */
+        ds4_session *ms = (ds4_session *)s;
+        if (!ms->pld_idx) {
+            ms->pld_idx = calloc(1, sizeof(*ms->pld_idx));
+            if (!ms->pld_idx || ds4_tokidx_init(ms->pld_idx, s->ds41_graph.ctx + 8u) != 0) {
+                free(ms->pld_idx); ms->pld_idx = NULL; use_idx = 0;
+            }
+        }
+        if (ms->pld_idx) {
+            ds4_tokidx *ix = ms->pld_idx;
+            if (len > ix->cap || ds4_tokidx_sync(ix, v, len) != 0) return 0;
+            ds4_tokidx_append(ix, (uint32_t)first_token);
+            const uint32_t c = ds4_tokidx_propose(ix, out, kmax, (uint32_t)min_run, 64u, NULL);
+            ds4_tokidx_truncate(ix, len);
+            return c;
+        }
+    }
 #define DS41_PLD_AT(i) ((i) < len ? v[(i)] : first_token)
     const uint32_t lo = H > 131072u ? H - 131072u : 0u;
     for (uint32_t n = 4; n >= (uint32_t)nmin; n--) {
