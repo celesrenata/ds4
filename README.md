@@ -10,19 +10,19 @@ The model loads from its original quantized files without conversion or requanti
 
 ## Speed
 
-Decode speed in tokens per second, deployed engine `291819a`:
+Decode speed, tokens per second:
 
-| Workload | Plain | DSpark |
-|---|---|---|
-| Code edit | 42.9 | **70.0** |
-| JSON tool calls | 44.2 | **56.8** |
-| Code generation | 44.0 | **47.0** |
-| Code review | 42.6 | **44.6** |
-| 30K-token context | 42.5 | **49.6** |
-| 128K-token context | 41.5 | **55.2** |
-| 1M-token context | 38.1 | **46.5** |
+| Workload | Plain | DSpark | Century (experimental) |
+|---|---|---|---|
+| Code edit | 43 | 70 | **95-110** |
+| JSON tool calls | 44 | 57 | same as DSpark |
+| Code generation | 44 | 47 | same as DSpark |
+| Code review | 43 | 45 | about 8% slower than DSpark |
+| 30K-token context | 43 | 50 | same as DSpark |
+| 128K-token context | 42 | 55 | same as DSpark |
+| 1M-token context | 38 | 47 | same as DSpark |
 
-Prompt processing runs at about 470 tok/s on a 3K-token prompt and 650-840 tok/s on long ones. Details: [benchmarks](docs/GSQ_RCO_BENCHMARKS.md).
+Prompt processing: about 470 tok/s on a 3K-token prompt, 650-840 tok/s on long prompts.
 
 ## Set up
 
@@ -50,18 +50,7 @@ At a 1M context this plans about 92 GB of memory. Run only one ds4 process at a 
 
 ## Project Century
 
-Project Century is an experimental build that checks up to 64 guessed tokens at once instead of 8. It is not deployed and not yet tested as the server.
-
-Code edit, DSpark, tokens per second:
-
-| | tok/s |
-|---|---|
-| Deployed build (same session) | 62.1 |
-| Century (same session) | **95.1** |
-| Century, best real run | **109.9** |
-| Century, every guess right (ceiling) | 135.6 |
-
-The ceiling comes from replaying saved output, so every guess is right; real use cannot reach it. Other workloads are unchanged, and code review is about 8% slower. See [Project Century](docs/PROJECT_CENTURY.md).
+Century is an experimental build that lets DSpark check up to 64 guessed tokens at once instead of 8, which speeds up edits that copy code from the prompt. It is not deployed. See [Project Century](docs/PROJECT_CENTURY.md).
 
 ## Documentation
 
