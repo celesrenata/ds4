@@ -260,7 +260,7 @@ Each run is a fresh greedy `--nothink` process, and each figure is the median of
 | Code review | 2,939 | 470 | 32.8 | 42.6 | **44.6** |
 | Retrieval, 30K (5/5) | 29,553 | 798 | 32.4 | 42.5 | **49.6** |
 | Retrieval, 128K (5/5) | 131,770 | 839 | 32.0 | 41.5 | **55.2** |
-| Retrieval, 1M (5/5) | 1,030,254 | 650 | about 29 (older build) | not measured | **46.5** |
+| Retrieval, 1M (5/5) | 1,030,254 | 655 | 28.9 | 38.1 | **46.5** |
 
 DSpark uses the `DeepSeek-V4.1-Flash-1017-DSpark-MXFP4` drafter with hybrid prompt-lookup drafting.
 The deployed server runs DSpark at a 1M context, with 92 GiB planned.
