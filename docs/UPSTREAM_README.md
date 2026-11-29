@@ -297,7 +297,7 @@ Build with `-DDS4_VERIFY_WIDTH=64` and run with `DS4_DSPARK_PLD_MAX=63`; the def
 - [Performance](PERFORMANCE.md): reproducible measurements and recorded baselines.
 - [Testing and development](TESTING.md): regression tests, debugging, and model-building tools.
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before sending a pull request.
+Read [CONTRIBUTING.md](../CONTRIBUTING.md) before sending a pull request.
 
 ## Logo
 
