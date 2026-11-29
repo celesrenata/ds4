@@ -27,17 +27,18 @@ Raw data: `docs/data/gsq_rco_bench_final_2025-11-28.json`.
 | Retrieval, 30K (5/5 both) | 29,553 | DSpark | 676 | **773** | 32.6 | **49.6** | +52% |
 | Retrieval, 128K (5/5 both) | 131,770 | plain | 729 | **839** | 32.0 | **41.5** | +29% |
 | Retrieval, 128K (5/5) | 131,770 | DSpark | not measured | **862** | not measured | **55.2** | |
-| Retrieval, 1M (5/5) | 1,030,254 | DSpark | about 520 (older build, plain) | **650** | about 29 (older build, plain) | **46.5** | |
+| Retrieval, 1M (5/5 both) | 1,030,254 | plain | 595 | **655** | 28.9 | **38.1** | +32% |
+| Retrieval, 1M (5/5) | 1,030,254 | DSpark | not measured | **650** | not measured | **46.5** | |
 
 All rates are tokens per second.
 
 Notes:
-- **Plain decode** is about 42-44 tok/s at every context length measured, up from about 32-34.
+- **Plain decode** is about 42-44 tok/s up to 128K and 38.1 at 1M, up from about 32-34 (28.9 at 1M).
 - **DSpark** now beats plain decode on every workload here, including code review, where it used to lose (27.1 vs 32.8 before).
   - Code edits gain most (70 tok/s): copied spans are drafted by prompt lookup, up to 7 tokens per verify.
 - **Prefill on 69-88 token prompts** is per-request overhead, not throughput. The small before/after differences there are noise.
 - **Production** (`com.celes.deepseek-v41-1017-server`, port 8085) runs DSpark at `--ctx 1048576`, one resident session (92.12 GiB planned). The server log shows 72.7-73.7 tok/s decode on code edit and 58.6 on JSON.
-- **1M:** 5/5 retrieval at 1,030,254 tokens with DSpark on 291819a (one run). The 1M "before" figures come from an earlier build in plain decode (1,027,259 tokens), not from 392b0be.
+- **1M:** one run each, 5/5 retrieval on both builds, 84.64 GiB planned in plain decode and 92.12 GiB with DSpark. Plain decode at 1M is slower than at short context (38.1 vs about 42-44 tok/s) because attention reads the larger KV state.
 - `--quality` output is unchanged by the speed work.
   - Outside `--quality`, greedy output is not bit-identical to 392b0be. Several kernels changed their summation order (see `docs/GSQ_RCO_JOURNEY.md`).
 

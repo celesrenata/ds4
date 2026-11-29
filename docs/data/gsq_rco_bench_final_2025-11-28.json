@@ -790,6 +790,34 @@
    "prefill": 862.26,
    "decode": 55.23,
    "retrieval": 5
+  },
+  {
+   "build": "old",
+   "mode": "plain",
+   "prompt": "p1195000.txt",
+   "prompt_tokens": 1030254,
+   "ctx": 1048576,
+   "gen_tokens": 120,
+   "rep": 1,
+   "rc": 0,
+   "prefill": 595.06,
+   "decode": 28.86,
+   "retrieval": 5,
+   "planned_gib": 84.64
+  },
+  {
+   "build": "new",
+   "mode": "plain",
+   "prompt": "p1195000.txt",
+   "prompt_tokens": 1030254,
+   "ctx": 1048576,
+   "gen_tokens": 120,
+   "rep": 1,
+   "rc": 0,
+   "prefill": 655.26,
+   "decode": 38.12,
+   "retrieval": 5,
+   "planned_gib": 84.64
   }
  ]
 }
