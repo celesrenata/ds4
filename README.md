@@ -246,6 +246,25 @@ frontier. It is a baseline, not a fresh benchmark of every commit.
 See [performance and benchmarking](docs/PERFORMANCE.md) for the full numbers,
 DGX Spark results, comparison conditions, and benchmark commands.
 
+### GSQ-RCO Coder on M5 Max
+
+These numbers are for the ISTA-DASLab GSQ-RCO Coder (DeepSeek V4.1 Flash 1017), fully resident on an M5 Max with 128 GiB.
+Each run is a fresh greedy `--nothink` process, and each figure is the median of up to three runs, in tokens per second.
+"Before" is the previously deployed engine (392b0be); "now" is 291819a.
+
+| Workload | Prompt tokens | Prefill now | Plain decode before | Plain decode now | DSpark decode now |
+|---|---|---|---|---|---|
+| Code edit | 1,307 | 465 | 32.8 | 42.9 | **70.0** |
+| JSON tool calls | 88 | 128 | 33.8 | 44.2 | **56.8** |
+| Code generation | 69 | 119 | 34.1 | 44.0 | **47.0** |
+| Code review | 2,939 | 470 | 32.8 | 42.6 | **44.6** |
+| Retrieval, 30K (5/5) | 29,553 | 798 | 32.4 | 42.5 | **49.6** |
+| Retrieval, 128K (5/5) | 131,770 | 839 | 32.0 | 41.5 | not measured |
+
+DSpark uses the `DeepSeek-V4.1-Flash-1017-DSpark-MXFP4` drafter with hybrid prompt-lookup drafting.
+`--quality` output is unchanged.
+Full table, method and raw data: [GSQ-RCO Coder benchmarks](docs/GSQ_RCO_BENCHMARKS.md).
+
 ## Detailed Guides
 
 - [Models and vision](docs/MODELS.md): Flash, PRO, GLM, Qwen, and matching encoders.
