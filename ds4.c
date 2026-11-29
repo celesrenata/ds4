@@ -91319,13 +91319,22 @@ static int ds41_session_speculate(ds4_session *s, int first_token, int cap, int 
         s->dspark_stats.proposed_tokens += count - 1u;
         ds4_dspark_stats_note_len(s->dspark_stats.draft_len_hist, count - 1u);
     }
-    if (!ds41_session_verify(s, tokens, count)) goto fail;
+    {
+        /* DS4_VERIFY_GPU_ARGMAX=1: greedy rows are checked by a GPU argmax; only the committed row's logits are read */
+        static int gpu_argmax = -1;
+        if (gpu_argmax < 0) { const char *x = getenv("DS4_VERIFY_GPU_ARGMAX"); gpu_argmax = x && strcmp(x, "0") != 0; }
+        d->verify_greedy = gpu_argmax && !exact && !e->tp.active;
+    }
+    const bool verify_ok = ds41_session_verify(s, tokens, count);
+    d->verify_greedy = false; /* one-shot: other callers of the verifier read full logits */
+    if (!verify_ok) goto fail;
     uint32_t keep = 1;
     int correction = -1;
     for (; keep < count; keep++) {
         const float *p_logits = d->host_verified + (uint64_t)(keep - 1u) * DS4_N_VOCAB;
         if (!exact) {
-            if (sample_argmax(p_logits, DS4_N_VOCAB) != tokens[keep]) break;
+            const int top = d->host_verified_valid ? sample_argmax(p_logits, DS4_N_VOCAB) : (int)d->host_top[keep - 1u];
+            if (top != tokens[keep]) break;
         } else {
             float *q = d->draft_probs + (uint64_t)(keep - 1u) * DS4_N_VOCAB;
             if (!sample_build_probabilities(p_logits, DS4_N_VOCAB,

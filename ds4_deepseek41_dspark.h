@@ -21,11 +21,15 @@ struct ds41_dspark {
     ds4_gpu_tensor *mean_weights, *mean, *input, *projected, *main_x, *main_kv;
     ds4_gpu_tensor *logits, *tokens, *markov_embed, *markov_logits, *confidence_input, *confidence;
     float *host_logits, *draft_probs;
-    ds4_gpu_tensor *verify_residual, *verify_pre, *verify_logits, *verify_pool;
+    ds4_gpu_tensor *verify_residual, *verify_pre, *verify_logits, *verify_pool, *verify_top;
     ds4_gpu_tensor *old_raw, *old_features;
     uint32_t old_positions[3][DS41_VERIFY_ROWS];
     ds41_gpu_graph verified[DS41_VERIFY_ROWS + 1u];
     float *host_verified;
+    /* Greedy verify (DS4_VERIFY_GPU_ARGMAX=1): per-row argmax computed on the GPU; the full logits are
+     * read back only for the committed row. host_verified is stale while host_verified_valid is false. */
+    int32_t host_top[DS41_VERIFY_ROWS + 1u];
+    bool verify_greedy, host_verified_valid;
     uint32_t verify_start, verify_count, rewind_end;
 };
 
@@ -65,7 +69,7 @@ static void ds41_dspark_free(ds41_dspark *d) {
         }
     }
     ds4_gpu_tensor_free(d->verify_residual); ds4_gpu_tensor_free(d->verify_pre);
-    ds4_gpu_tensor_free(d->verify_logits); ds4_gpu_tensor_free(d->verify_pool);
+    ds4_gpu_tensor_free(d->verify_logits); ds4_gpu_tensor_free(d->verify_pool); ds4_gpu_tensor_free(d->verify_top);
     ds4_gpu_tensor_free(d->old_raw); ds4_gpu_tensor_free(d->old_features);
     free(d->host_verified);
     free(d->host_logits);
@@ -107,6 +111,7 @@ static DS4_MAYBE_UNUSED ds41_dspark *ds41_dspark_alloc(const ds4_dspark_weights 
     DS41_DRAFT_A(verify_pre, (DS41_VERIFY_ROWS + 1u) * DS4_N_HC)
     DS41_DRAFT_A(verify_logits, (DS41_VERIFY_ROWS + 1u) * DS4_N_VOCAB)
     DS41_DRAFT_A(verify_pool, (DS41_VERIFY_ROWS + 1u) * 8u * DS4_N_HEAD_DIM)
+    DS41_DRAFT_A(verify_top, DS41_VERIFY_ROWS + 1u)
     DS41_DRAFT_A(old_raw, 40u * DS41_VERIFY_ROWS * DS4_N_HEAD_DIM)
     DS41_DRAFT_A(old_features, 3u * DS41_VERIFY_ROWS * DS4_N_EMBD)
 #undef DS41_DRAFT_A
@@ -424,12 +429,20 @@ static DS4_MAYBE_UNUSED bool ds41_dspark_verify(ds41_dspark *d, ds41_gpu_graph *
         }
     }
     if (ok) ok = ds41_graph_step_batch(graphs, tokens, (int)count, count, m, w);
+#ifdef __APPLE__
+    const bool greedy = d->verify_greedy;
+    if (ok && greedy) ok = ds4_gpu_argmax_rows_tensor(d->verify_top, d->verify_logits, DS4_N_VOCAB, count);
+#else
+    const bool greedy = false;
+#endif
     if (ds4_gpu_commands_active() && !ds4_gpu_end_commands()) ok = false;
     if (tp_block && (!ok || !ds4_tp_batch_block_end(g_tp_block_ctx))) {
         ds4_tp_mark_failed(g_tp_block_ctx);
         ok = false;
     }
-    if (ok) ok = ds4_gpu_tensor_read(d->verify_logits, 0, d->host_verified,
+    d->host_verified_valid = !greedy;
+    if (ok && greedy) ok = ds4_gpu_tensor_read(d->verify_top, 0, d->host_top, (uint64_t)count * sizeof(int32_t));
+    else if (ok) ok = ds4_gpu_tensor_read(d->verify_logits, 0, d->host_verified,
         (uint64_t)count * DS4_N_VOCAB * 4u) &&
         ds4_gpu_tensor_read(d->verify_logits, (uint64_t)DS41_VERIFY_ROWS * DS4_N_VOCAB * 4u,
             d->host_verified + (uint64_t)DS41_VERIFY_ROWS * DS4_N_VOCAB, DS4_N_VOCAB * 4u);
@@ -468,8 +481,12 @@ static DS4_MAYBE_UNUSED bool ds41_dspark_commit(ds41_dspark *d, ds41_gpu_graph *
     if (ok) {
         g->pos = last->pos;
         g->history = last->history;
-        memcpy(logits, d->host_verified + (uint64_t)row * DS4_N_VOCAB, DS4_N_VOCAB * 4u);
-    } else g->valid = false;
+        if (d->host_verified_valid)
+            memcpy(logits, d->host_verified + (uint64_t)row * DS4_N_VOCAB, DS4_N_VOCAB * 4u);
+        else if (!ds4_gpu_tensor_read(d->verify_logits, (uint64_t)row * DS4_N_VOCAB * 4u, logits, DS4_N_VOCAB * 4u))
+            ok = false;
+    }
+    if (!ok) g->valid = false;
     d->rewind_end = ok ? g->pos : 0;
     return ok;
 }

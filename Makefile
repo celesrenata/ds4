@@ -1689,3 +1689,11 @@ tests/test_specctl: tests/test_specctl.c ds4_specctl.c ds4_specctl.h
 .PHONY: test-specctl
 test-specctl: tests/test_specctl
 	./tests/test_specctl
+
+tests/test_gpu_argmax_rows.o: tests/test_gpu_argmax_rows.c ds4_gpu.h
+	$(CC) $(CFLAGS) -fno-fast-math -fno-finite-math-only -I. -c -o $@ $<
+tests/test_gpu_argmax_rows: tests/test_gpu_argmax_rows.o $(CORE_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
+.PHONY: test-gpu-argmax-rows
+test-gpu-argmax-rows: tests/test_gpu_argmax_rows
+	./tests/test_gpu_argmax_rows

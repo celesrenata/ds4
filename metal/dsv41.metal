@@ -937,3 +937,51 @@ kernel void kernel_dsv41_group_permute(
     if (args.w) dst[rg] = src[gr];
     else dst[gr] = src[rg];
 }
+
+/* Row-wise greedy argmax over F32 logits: one threadgroup per row. Matches the host
+ * sample_argmax exactly: strictly-greater wins, ties go to the lowest index, NaN never wins,
+ * and a row with no value above -1e30 returns 0. Used to verify greedy speculative rows without
+ * reading every row's 129,280 logits back to the host. */
+struct ds4_argmax_rows_args {
+    uint n_vocab;
+    uint rows;
+    uint row_stride;
+};
+kernel void kernel_ds4_argmax_rows(
+        constant ds4_argmax_rows_args &args [[buffer(0)]],
+        device const float *logits [[buffer(1)]],
+        device int *out [[buffer(2)]],
+        uint row [[threadgroup_position_in_grid]],
+        uint tid [[thread_position_in_threadgroup]],
+        uint nth [[threads_per_threadgroup]],
+        uint sg [[simdgroup_index_in_threadgroup]],
+        uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float sv[32];
+    threadgroup int si[32];
+    if (row >= args.rows) return;
+    device const float *x = logits + (ulong)row * args.row_stride;
+    float bv = -1.0e30f;
+    int bi = 0x7fffffff;
+    for (uint i = tid; i < args.n_vocab; i += nth) {
+        const float v = x[i];
+        if (v > bv) { bv = v; bi = (int)i; }
+    }
+    for (ushort o = 16; o > 0; o >>= 1) {
+        const float ov = simd_shuffle_down(bv, o);
+        const int oi = simd_shuffle_down(bi, o);
+        if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+    }
+    if (lane == 0) { sv[sg] = bv; si[sg] = bi; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {
+        const uint nsg = (nth + 31u) / 32u;
+        bv = lane < nsg ? sv[lane] : -1.0e30f;
+        bi = lane < nsg ? si[lane] : 0x7fffffff;
+        for (ushort o = 16; o > 0; o >>= 1) {
+            const float ov = simd_shuffle_down(bv, o);
+            const int oi = simd_shuffle_down(bi, o);
+            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+        }
+        if (lane == 0) out[row] = bi == 0x7fffffff ? 0 : bi;
+    }
+}

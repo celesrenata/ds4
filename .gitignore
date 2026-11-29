@@ -141,3 +141,4 @@ tests/test_metal_coder_experts
 speed-bench/coder_dense_bench
 tests/test_tokidx
 tests/test_specctl
+tests/test_gpu_argmax_rows
