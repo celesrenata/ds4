@@ -26,6 +26,7 @@ Raw data: `docs/data/gsq_rco_bench_final_2025-11-28.json`.
 | Retrieval, 30K (5/5 both) | 29,553 | plain | 689 | **798** | 32.4 | **42.5** | +31% |
 | Retrieval, 30K (5/5 both) | 29,553 | DSpark | 676 | **773** | 32.6 | **49.6** | +52% |
 | Retrieval, 128K (5/5 both) | 131,770 | plain | 729 | **839** | 32.0 | **41.5** | +29% |
+| Retrieval, 128K (5/5) | 131,770 | DSpark | not measured | **862** | not measured | **55.2** | |
 | Retrieval, 1M (5/5) | 1,030,254 | DSpark | about 520 (older build, plain) | **650** | about 29 (older build, plain) | **46.5** | |
 
 All rates are tokens per second.
