@@ -1677,6 +1677,7 @@ tests/test_metal_coder_experts: tests/test_metal_coder_experts.o $(CORE_OBJS)
 # Fixture: python3 tests/coder_expert_fixture.py CODER_DIR docs/data/coder_manifest.json LLAMA_CPP_DIR /tmp/coder_experts.fixture
 test-metal-coder-experts: tests/test_metal_coder_experts
 	./tests/test_metal_coder_experts $${DS4_CODER_EXPERT_FIXTURE:-/tmp/coder_experts.fixture}
+	DS4_TEST_VERIFY_SCOPE=1 ./tests/test_metal_coder_experts $${DS4_CODER_EXPERT_FIXTURE:-/tmp/coder_experts.fixture}
 
 tests/test_tokidx: tests/test_tokidx.c ds4_tokidx.c ds4_tokidx.h
 	$(CC) -O2 -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=199309L -o $@ tests/test_tokidx.c ds4_tokidx.c

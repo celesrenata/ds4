@@ -1,0 +1,13 @@
+{"width":1,"rep":1,"decode":43.83,"cycles":0,"full_width_cycles":0,"mean_accepted":0.00,"mean_verify_ms":0.000,"peak_rss_bytes":516161536,"power":"'AC Power'","engine":"unknown"}
+{"width":2,"rep":1,"decode":50.62,"cycles":160,"full_width_cycles":160,"mean_accepted":1.00,"mean_verify_ms":39.420,"peak_rss_bytes":518602752,"power":"'AC Power'","engine":"unknown"}
+{"width":4,"rep":1,"decode":60.38,"cycles":80,"full_width_cycles":80,"mean_accepted":3.00,"mean_verify_ms":66.165,"peak_rss_bytes":521469952,"power":"'AC Power'","engine":"unknown"}
+{"width":8,"rep":1,"decode":76.33,"cycles":40,"full_width_cycles":40,"mean_accepted":7.00,"mean_verify_ms":104.721,"peak_rss_bytes":526647296,"power":"'AC Power'","engine":"unknown"}
+{"width":9,"rep":1,"decode":75.06,"cycles":36,"full_width_cycles":35,"mean_accepted":8.00,"mean_verify_ms":119.463,"peak_rss_bytes":528171008,"power":"'AC Power'","engine":"unknown"}
+{"width":12,"rep":1,"decode":82.02,"cycles":27,"full_width_cycles":26,"mean_accepted":11.00,"mean_verify_ms":145.928,"peak_rss_bytes":533905408,"power":"'AC Power'","engine":"unknown"}
+{"width":16,"rep":1,"decode":87.92,"cycles":20,"full_width_cycles":20,"mean_accepted":15.00,"mean_verify_ms":181.882,"peak_rss_bytes":538673152,"power":"'AC Power'","engine":"unknown"}
+{"width":20,"rep":1,"decode":86.17,"cycles":16,"full_width_cycles":16,"mean_accepted":19.00,"mean_verify_ms":231.956,"peak_rss_bytes":544129024,"power":"'AC Power'","engine":"unknown"}
+{"width":24,"rep":1,"decode":89.12,"cycles":14,"full_width_cycles":13,"mean_accepted":23.00,"mean_verify_ms":268.065,"peak_rss_bytes":550404096,"power":"'AC Power'","engine":"unknown"}
+{"width":28,"rep":1,"decode":89.62,"cycles":12,"full_width_cycles":11,"mean_accepted":27.00,"mean_verify_ms":311.307,"peak_rss_bytes":555712512,"power":"'AC Power'","engine":"unknown"}
+{"width":32,"rep":1,"decode":105.29,"cycles":10,"full_width_cycles":10,"mean_accepted":31.00,"mean_verify_ms":303.761,"peak_rss_bytes":561659904,"power":"'AC Power'","engine":"unknown"}
+{"width":48,"rep":1,"decode":115.81,"cycles":7,"full_width_cycles":6,"mean_accepted":47.00,"mean_verify_ms":412.843,"peak_rss_bytes":586334208,"power":"'AC Power'","engine":"unknown"}
+{"width":64,"rep":1,"decode":135.56,"cycles":5,"full_width_cycles":5,"mean_accepted":63.00,"mean_verify_ms":471.848,"peak_rss_bytes":607617024,"power":"'AC Power'","engine":"unknown"}

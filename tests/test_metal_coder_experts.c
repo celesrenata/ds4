@@ -45,6 +45,8 @@ static double rel_err(const float *got, const float *want, size_t n) {
 }
 
 int main(int argc, char **argv) {
+    /* DS4_TEST_VERIFY_SCOPE=1: run every batch as a speculative verify step (wide grouped experts above 8 tokens) */
+    if (getenv("DS4_TEST_VERIFY_SCOPE")) ds4_gpu_set_verify_scope(1);
     if (argc != 2) { fprintf(stderr, "usage: %s FIXTURE\n", argv[0]); return 2; }
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 2; }
@@ -239,6 +241,24 @@ int main(int argc, char **argv) {
             e3 = ok ? rel_err(bat, ref, (size_t)2 * D) : INFINITY;
             ds4_gpu_tensor_free(it2); ds4_gpu_tensor_free(x2); free(ref); free(bat);
         }
+        /* Wide verify: the first 24 tokens as one batch (9..31 tokens per expert take the grouped
+         * kernels' token chunks inside a verify step), against the same float64 reference rows. */
+        double e4 = 0.0;
+        if (ok && T >= 24) {
+            const uint32_t T24 = 24;
+            ds4_gpu_tensor *x24 = ds4_gpu_tensor_view(xt, 0, (uint64_t)T24 * D * 4);
+            ds4_gpu_tensor *i24 = ds4_gpu_tensor_view(it, 0, (uint64_t)T24 * SEL * 4);
+            ds4_gpu_tensor *w24 = ds4_gpu_tensor_view(wt, 0, (uint64_t)T24 * SEL * 4);
+            bool hm4 = false;
+            ok = x24 && i24 && w24 && ds4_gpu_tensor_fill_f32(out, NAN, T24 * D) &&
+                 ds4_gpu_routed_moe_batch_tensor(out, gate, up, mid, down, model, total, 0, up_off, down_off,
+                     h.gt, h.dt, h.gbytes, grow, h.dbytes, drow, D, H, D, i24, w24, E, SEL, CLAMP,
+                     x24, 0, T24, &hm4, true) &&
+                 ds4_gpu_tensor_read(out, 0, got, sizeof(float) * T24 * D);
+            e4 = ok ? rel_err(got, want, (size_t)T24 * D) : INFINITY;
+            if (hm4) e4 = e4 <= tol_half ? 0.0 : e4;
+            ds4_gpu_tensor_free(x24); ds4_gpu_tensor_free(i24); ds4_gpu_tensor_free(w24);
+        }
         /* Prefill: all tokens in one batched dispatch. */
         bool half_mid = false;
         ok = ok && ds4_gpu_tensor_fill_f32(out, NAN, T * D) &&
@@ -247,9 +267,9 @@ int main(int argc, char **argv) {
                  xt, 0, T, &half_mid, true) &&
              ds4_gpu_tensor_read(out, 0, got, sizeof(float) * T * D);
         const double e2 = ok ? rel_err(got, want, (size_t)T * D) : INFINITY;
-        const bool pass = ok && e1 <= tol && e2 <= (half_mid ? tol_half : tol) && e3 <= tol;
-        printf("case %u T=%2u layer %2u gate=%u down=%u decode_err=%.3g batch_err=%.3g mixed_err=%.3g half_mid=%d %s\n",
-               c, T, h.layer, h.gt, h.dt, e1, e2, e3, (int)half_mid, pass ? "PASS" : "FAIL");
+        const bool pass = ok && e1 <= tol && e2 <= (half_mid ? tol_half : tol) && e3 <= tol && e4 <= tol;
+        printf("case %u T=%2u layer %2u gate=%u down=%u decode_err=%.3g batch_err=%.3g mixed_err=%.3g wide24_err=%.3g half_mid=%d %s\n",
+               c, T, h.layer, h.gt, h.dt, e1, e2, e3, e4, (int)half_mid, pass ? "PASS" : "FAIL");
         failures += !pass;
         ds4_gpu_tensor_free(xt); ds4_gpu_tensor_free(it); ds4_gpu_tensor_free(wt);
         ds4_gpu_tensor_free(gate); ds4_gpu_tensor_free(up); ds4_gpu_tensor_free(mid);

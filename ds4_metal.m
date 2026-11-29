@@ -448,6 +448,10 @@ static id<MTLComputePipelineState> g_get_rows_q4_K_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q6_K_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q5_K_pipeline;
 static _Thread_local int g_q5_round_bf16_request;
+/* Speculative-verify scope (Project Century): the 9+ row wide kernels (Q5_K coop wide, grouped experts
+ * above 8 tokens) run only inside a verify step, so prefill keeps its previous kernels and numerics. */
+static _Thread_local int g_verify_scope;
+void ds4_gpu_set_verify_scope(int on) { g_verify_scope = on; }
 /* ds4_gpu_q5_groups_begin(G): the next Q5_K matmul is G back-to-back groups (G x out_dim weight
  * rows, G x n_tok input and output rows); only the cooperative small-batch kernel takes it. */
 static _Thread_local uint32_t g_q5_groups_request;
@@ -22424,11 +22428,21 @@ static int ds4_gpu_matmul_quant_impl_tensor(
             (!g_quality_mode && n_tok >= 4u ? (out_dim >= 16384u ? 1 : 4) :
              !g_quality_mode && n_tok == 3u && out_dim >= 16384u && out_dim <= 65536u &&
              !getenv("DS4_Q5_COOP_NO3") ? 1 : 0);   /* q_b at 3 rows */
-        if (q5_coop_mode && weight_type == DS4_METAL_TENSOR_Q5_K && (n_tok >= 2u || q5_coop >= 0) && n_tok <= 8u &&
+        /* Wide verify (Project Century): 9..q5_wide_max rows take the multi-tile coop kernel, which
+         * decodes each weight once per 32 rows. DS4_Q5_COOP_WIDE_MAX=8 restores the classic matmul. */
+        static int q5_wide_max = -1;
+        if (q5_wide_max < 0) { const char *e = getenv("DS4_Q5_COOP_WIDE_MAX"); q5_wide_max = e ? atoi(e) : 64; }
+        /* measured (q5_mt_check): wide beats the classic matmul at 9..31 rows on every shape and on outputs
+         * below 16384 at any width; at whole multiples of 32 rows wide outputs keep the TensorOps tiles */
+        const bool q5_wide = g_verify_scope && n_tok > 8u && n_tok <= (uint32_t)q5_wide_max && !g_quality_mode &&
+            (out_dim < 16384u || (n_tok % 32u) != 0);
+        if ((q5_coop_mode || q5_wide) && weight_type == DS4_METAL_TENSOR_Q5_K && (n_tok >= 2u || q5_coop >= 0) &&
+            (n_tok <= 8u || q5_wide) &&
             ds4_gpu_mpp_available() && (in_dim % 256u) == 0 && (out_dim % 16u) == 0) {
-            const bool ks4 = q5_coop_mode == 4 && (in_dim % 256u) == 0;
+            const int coop_variant = q5_coop_mode ? q5_coop_mode : (out_dim >= 16384u ? 1 : 4);
+            const bool ks4 = coop_variant == 4 && (in_dim % 256u) == 0;
             char cname[64];
-            snprintf(cname, sizeof(cname), "kernel_ds4_q5_K_coop_mt%s%s", ks4 ? "_ks4" : "",
+            snprintf(cname, sizeof(cname), "kernel_ds4_q5_K_coop_%s%s%s", q5_wide ? "wide" : "mt", ks4 ? "_ks4" : "",
                      g_q5_round_bf16_request ? "_bf16" : "");
             id<MTLComputePipelineState> pipeline = ds4_gpu_get_pipeline(cname);
             if (pipeline) {
@@ -22445,7 +22459,8 @@ static int ds4_gpu_matmul_quant_impl_tensor(
                     ds4_gpu_tensor_bytes(x) >= x_bytes * q5_groups && ds4_gpu_tensor_bytes(out) >= out_bytes * q5_groups;
                 if (grouped) g_q5_groups_done = 1;
                 [enc dispatchThreadgroups:MTLSizeMake(ks4 ? ((NSUInteger)out_dim + 15u) / 16u : ((NSUInteger)out_dim + 63u) / 64u,
-                                                      grouped ? q5_groups : 1u, 1)
+                                                      grouped ? q5_groups : 1u,
+                                                      q5_wide ? ((NSUInteger)n_tok + 31u) / 32u : 1u)
                      threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
                 ds4_gpu_end_compute_encoder(cb, enc);
                 if (!ds4_gpu_finish_command_buffer(cb, owned, "Q5_K coop small-batch")) return 0;
@@ -46799,7 +46814,10 @@ static int ds4_gpu_routed_moe_grouped_small(
         uint32_t n_total_expert, uint32_t n_used, float clamp,
         const ds4_gpu_tensor *x, uint32_t n_tokens) {
     const char *gs = ds4_gpu_grp_suffix(gate_type), *ds = ds4_gpu_grp_suffix(down_type);
-    if (!gs || !ds || n_tokens < 2 || n_tokens > 8 || g_quality_mode || g_ssd_streaming_mode ||
+    static int grp_max = -1;   /* DS4_METAL_GRP_MAX_TOKENS=8 restores the 2..8-row limit */
+    /* measured crossover: grouped GEMV wins through 28 rows, the TensorOps prefill experts from 32 */
+    if (grp_max < 0) { const char *e = getenv("DS4_METAL_GRP_MAX_TOKENS"); grp_max = e ? atoi(e) : 31; }
+    if (!gs || !ds || n_tokens < 2 || n_tokens > (g_verify_scope ? (uint32_t)grp_max : 8u) || g_quality_mode || g_ssd_streaming_mode ||
         g_tp_split_world > 1 || n_total_expert > 1024 || n_used == 0 || n_used > 8 ||
         (in_dim % 256u) || (mid_dim % 256u) || ds4_gpu_mul_mm_id_map0_name(n_used) == NULL ||
         getenv("DS4_METAL_DISABLE_CODER_GROUPED_MOE")) {
@@ -46888,7 +46906,8 @@ static int ds4_gpu_routed_moe_grouped_small(
         [enc setBuffer:ds4_gpu_tensor_buffer(weights) offset:ds4_gpu_tensor_offset(weights) atIndex:6];
         [enc setBuffer:ds4_gpu_tensor_buffer(mid) offset:ds4_gpu_tensor_offset(mid) atIndex:7];
         [enc setBuffer:active_buf offset:0 atIndex:8];
-        [enc dispatchThreadgroups:MTLSizeMake((mid_dim + 3u) / 4u, 1, n_slots)
+        const NSUInteger tchunks = ((NSUInteger)n_tokens + 7u) / 8u;   /* DS4_GRP_MAXT tokens per expert chunk */
+        [enc dispatchThreadgroups:MTLSizeMake((mid_dim + 3u) / 4u, tchunks, n_slots)
              threadsPerThreadgroup:MTLSizeMake(32, 2, 1)];
         ds4_gpu_end_compute_encoder(cb, enc);
         enc = ds4_gpu_compute_encoder(cb);
@@ -46900,7 +46919,7 @@ static int ds4_gpu_routed_moe_grouped_small(
         [enc setBuffer:g_moe_id_map_buffer offset:tpe_bytes atIndex:4];
         [enc setBuffer:ds4_gpu_tensor_buffer(experts) offset:ds4_gpu_tensor_offset(experts) atIndex:5];
         [enc setBuffer:active_buf offset:0 atIndex:6];
-        [enc dispatchThreadgroups:MTLSizeMake((out_dim + 3u) / 4u, 1, n_slots)
+        [enc dispatchThreadgroups:MTLSizeMake((out_dim + 3u) / 4u, tchunks, n_slots)
              threadsPerThreadgroup:MTLSizeMake(32, 2, 1)];
         ds4_gpu_end_compute_encoder(cb, enc);
         enc = ds4_gpu_compute_encoder(cb);

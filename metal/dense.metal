@@ -3982,6 +3982,114 @@ kernel void kernel_ds4_q5_K_coop_mt(
     auto mD = tD.slice(row0, 0);
     cT.store(mD);
 }
+/* Wide verify (9..N rows, Project Century): the coop kernel with TT token tiles of 8 per
+ * dispatch. Each lane decodes its weight runs once per K step and applies them to every
+ * tile, so a 32-row block reads each weight once. Grid z = 32-row chunk (TT * 8 rows).
+ * Same arithmetic per output as kernel_ds4_q5_K_coop_mt (half weights, float accumulate). */
+template <bool RB, int KS, int TT>
+kernel void kernel_ds4_q5_K_coop_wide(
+        constant ds4_metal_args_mul_mm & args,
+        device const char * srcA,
+        device const char * srcB,
+        device       char * dst,
+        threadgroup float * red [[threadgroup(0)]],
+        uint3  tgpig [[threadgroup_position_in_grid]],
+        ushort tiitg [[thread_index_in_threadgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    constexpr int NR = 16, NK = 64, NT = 8, CH = NT * TT;
+    const int K = args.ne00;
+    const int M = args.ne0;
+    const int Nall = args.ne1;
+    srcA += (uint64_t)tgpig.y * (uint64_t)M * args.nb01;
+    srcB += (uint64_t)tgpig.y * (uint64_t)Nall * args.nb11;
+    dst += (uint64_t)tgpig.y * (uint64_t)Nall * (uint64_t)M * sizeof(float);
+    const int n0 = (int)tgpig.z * CH;
+    if (n0 >= Nall) return;
+    const int N = Nall - n0 < CH ? Nall - n0 : CH;
+    srcB += (uint64_t)n0 * args.nb11;
+    dst += (uint64_t)n0 * (uint64_t)M * sizeof(float);
+    const int row0 = KS == 1 ? ((int)tgpig.x * 4 + (int)sgitg) * NR : (int)tgpig.x * NR;
+    if (KS == 1 && row0 >= M) return;
+    const int k_len = K / KS;
+    const int k_begin = KS == 1 ? 0 : (int)sgitg * k_len;
+    device float *ptrB = (device float *)srcB;
+    auto tB = tensor(ptrB, dextents<int32_t, 2>(K, N), array<int, 2>({1, (int)(args.nb11 / sizeof(float))}));
+    matmul2d<matmul2d_descriptor(NT, NR, NK, false, true, true, matmul2d_descriptor::mode::multiply_accumulate),
+             execution_simdgroup> mm;
+    auto rb = mm.get_right_input_cooperative_tensor<float, half, float>();
+    auto c0 = mm.get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(tB)>, metal::remove_addrspace_t<decltype(rb)>, float>();
+    auto c1 = c0; auto c2 = c0; auto c3 = c0;
+    for (uint16_t i = 0; i < c0.get_capacity(); ++i) if (c0.is_valid_element(i)) { c0[i] = 0.0f; c1[i] = 0.0f; c2[i] = 0.0f; c3[i] = 0.0f; }
+    const int tiles = (N + NT - 1) / NT;
+    constexpr int NRUN = 8;
+    int run_k[NRUN], run_n[NRUN];
+    for (int j = 0; j < NRUN; ++j) {
+        auto ix = rb.get_multidimensional_index((uint16_t)(4 * j));
+        run_k[j] = ix[0];
+        run_n[j] = ix[1];
+    }
+    for (int loop_k = k_begin; loop_k < k_begin + k_len; loop_k += NK) {
+        for (int j = 0; j < NRUN; ++j) {
+            const int k = loop_k + run_k[j];
+            device const ds4_dense_block_q5_K *xb =
+                (device const ds4_dense_block_q5_K *)(srcA + (uint64_t)args.nb01 * (uint64_t)(row0 + run_n[j])) + k / 256;
+            const int jb = k % 256, sb = jb / 32, jj = jb % 32;
+            const uchar2 sm = ds4_dense_q4_K_scale_min(sb, 0, xb->scales);
+            const float dl = (float)xb->d * (float)sm.x;
+            const float ml = (float)xb->dmin * (float)sm.y;
+            const uint q4 = *(device const uint *)(xb->qs + (sb / 2) * 32 + jj);
+            const uint h4 = *(device const uint *)(xb->qh + jj);
+            const uint v = ((q4 >> (4u * (uint)(sb & 1))) & 0x0f0f0f0fu) | (((h4 >> (uint)sb) & 0x01010101u) << 4);
+            const float4 w = float4(as_type<uchar4>(v)) * dl - ml;
+            rb[4 * j + 0] = (half)w.x;
+            rb[4 * j + 1] = (half)w.y;
+            rb[4 * j + 2] = (half)w.z;
+            rb[4 * j + 3] = (half)w.w;
+        }
+        auto mB0 = tB.slice(loop_k, 0);
+        mm.run(mB0, rb, c0);
+        if (TT > 1 && tiles > 1) { auto mB1 = tB.slice(loop_k, NT); mm.run(mB1, rb, c1); }
+        if (TT > 2 && tiles > 2) { auto mB2 = tB.slice(loop_k, 2 * NT); mm.run(mB2, rb, c2); }
+        if (TT > 3 && tiles > 3) { auto mB3 = tB.slice(loop_k, 3 * NT); mm.run(mB3, rb, c3); }
+    }
+    auto tD = tensor((device float *)dst, dextents<int32_t, 2>(M, N), array<int, 2>({1, M}));
+    for (int t = 0; t < tiles && t < TT; ++t) {
+        auto &cT = t == 0 ? c0 : t == 1 ? c1 : t == 2 ? c2 : c3;
+        if (KS > 1) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            auto tP = tensor(red + (int)sgitg * NR * NT, dextents<int32_t, 2>(NR, NT), array<int, 2>({1, NR}));
+            cT.store(tP);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tiitg < NR * NT) {
+                const int r = tiitg % NR, tt = tiitg / NR;
+                float v = 0.0f;
+                for (int g = 0; g < KS; ++g) v += red[g * NR * NT + tt * NR + r];
+                if (RB) {
+                    uint bits = as_type<uint>(v);
+                    if ((bits & 0x7f800000u) != 0x7f800000u) bits += 0x7fffu + ((bits >> 16u) & 1u);
+                    v = as_type<float>(bits & 0xffff0000u);
+                }
+                const int n = t * NT + tt;
+                if (n < N && row0 + r < M) ((device float *)dst)[(uint64_t)n * M + row0 + r] = v;
+            }
+            continue;
+        }
+        if (RB) {
+            for (uint16_t i = 0; i < cT.get_capacity(); ++i) {
+                if (!cT.is_valid_element(i)) continue;
+                uint bits = as_type<uint>(cT[i]);
+                if ((bits & 0x7f800000u) != 0x7f800000u) bits += 0x7fffu + ((bits >> 16u) & 1u);
+                cT[i] = as_type<float>(bits & 0xffff0000u);
+            }
+        }
+        auto mD = tD.slice(row0, t * NT);
+        cT.store(mD);
+    }
+}
+template [[host_name("kernel_ds4_q5_K_coop_wide")]] kernel decltype(kernel_ds4_q5_K_coop_wide<false, 1, 4>) kernel_ds4_q5_K_coop_wide<false, 1, 4>;
+template [[host_name("kernel_ds4_q5_K_coop_wide_bf16")]] kernel decltype(kernel_ds4_q5_K_coop_wide<true, 1, 4>) kernel_ds4_q5_K_coop_wide<true, 1, 4>;
+template [[host_name("kernel_ds4_q5_K_coop_wide_ks4")]] kernel decltype(kernel_ds4_q5_K_coop_wide<false, 4, 4>) kernel_ds4_q5_K_coop_wide<false, 4, 4>;
+template [[host_name("kernel_ds4_q5_K_coop_wide_ks4_bf16")]] kernel decltype(kernel_ds4_q5_K_coop_wide<true, 4, 4>) kernel_ds4_q5_K_coop_wide<true, 4, 4>;
 template [[host_name("kernel_ds4_q5_K_coop_mt")]] kernel decltype(kernel_ds4_q5_K_coop_mt<false, 1>) kernel_ds4_q5_K_coop_mt<false, 1>;
 template [[host_name("kernel_ds4_q5_K_coop_mt_bf16")]] kernel decltype(kernel_ds4_q5_K_coop_mt<true, 1>) kernel_ds4_q5_K_coop_mt<true, 1>;
 template [[host_name("kernel_ds4_q5_K_coop_mt_ks4")]] kernel decltype(kernel_ds4_q5_K_coop_mt<false, 4>) kernel_ds4_q5_K_coop_mt<false, 4>;
