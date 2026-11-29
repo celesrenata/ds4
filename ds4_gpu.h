@@ -819,6 +819,9 @@ int ds4_gpu_set_decode_score_vec4(int enabled);
 
 /* GPU argmax over n_vocab F32 logits. Writes the winning index as int32 at
  * out_idx[0]. Tie-break: lower index wins (matches host sample_argmax). */
+/* Row-wise form: out_idx[row] for `rows` consecutive logit rows; same tie rules. Metal only. */
+int ds4_gpu_argmax_rows_tensor(ds4_gpu_tensor *out_idx, const ds4_gpu_tensor *logits,
+                               uint32_t n_vocab, uint32_t rows);
 int ds4_gpu_argmax_tensor(
         ds4_gpu_tensor       *out_idx,
         const ds4_gpu_tensor *logits,

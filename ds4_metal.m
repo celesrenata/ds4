@@ -21398,6 +21398,37 @@ int ds4_gpu_dsv41_indexer_all_batch(ds4_gpu_tensor *selected, uint32_t rows,
     }
 }
 
+/* Greedy argmax of `rows` consecutive n_vocab-float rows into out_idx[row] (int32). */
+int ds4_gpu_argmax_rows_tensor(ds4_gpu_tensor *out_idx, const ds4_gpu_tensor *logits,
+                               uint32_t n_vocab, uint32_t rows) {
+    if (!out_idx || !logits || !n_vocab || !rows) return 0;
+    if (!g_initialized && !ds4_gpu_init()) return 0;
+    if (ds4_gpu_tensor_bytes(out_idx) < (uint64_t)rows * sizeof(int32_t) ||
+        ds4_gpu_tensor_bytes(logits) < (uint64_t)rows * n_vocab * sizeof(float)) {
+        fprintf(stderr, "ds4: Metal argmax rows received undersized buffers\n");
+        return 0;
+    }
+    @autoreleasepool {
+        id<MTLComputePipelineState> pipeline = ds4_gpu_get_pipeline("kernel_ds4_argmax_rows");
+        if (!pipeline) return 0;
+        NSUInteger nth = pipeline.maxTotalThreadsPerThreadgroup;
+        if (nth > 1024u) nth = 1024u;
+        nth &= ~(NSUInteger)31u;
+        if (nth < 32u) return 0;
+        const uint32_t args[] = {n_vocab, rows, n_vocab};
+        int owned = 0;
+        id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
+        id<MTLComputeCommandEncoder> enc = cb ? ds4_gpu_compute_encoder(cb) : nil;
+        if (!enc) return 0;
+        [enc setComputePipelineState:pipeline];
+        [enc setBytes:args length:sizeof(args) atIndex:0];
+        [enc setBuffer:ds4_gpu_tensor_buffer(logits) offset:ds4_gpu_tensor_offset(logits) atIndex:1];
+        [enc setBuffer:ds4_gpu_tensor_buffer(out_idx) offset:ds4_gpu_tensor_offset(out_idx) atIndex:2];
+        [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(nth, 1, 1)];
+        ds4_gpu_end_compute_encoder(cb, enc);
+        return ds4_gpu_finish_command_buffer(cb, owned, "argmax rows");
+    }
+}
 int ds4_gpu_argmax_tensor(
         ds4_gpu_tensor       *out_idx,
         const ds4_gpu_tensor *logits,
