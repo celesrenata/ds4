@@ -91172,6 +91172,37 @@ static uint32_t ds41_pld_propose(const ds4_session *s, int first_token, int *out
 #undef DS41_PLD_AT
     return 0;
 }
+/* Project Century verifier-ceiling tool, NOT a production drafter: DS4_CENTURY_ORACLE=FILE drafts
+ * the next tokens from a captured greedy run (line 1 prompt ids, line 2 generated ids), so verify
+ * cost can be measured at an exact width without drafter quality in the way.
+ * DS4_CENTURY_ORACLE_W=N fixes the draft length (default: as long as the caller allows). */
+static uint32_t ds41_oracle_propose(const ds4_session *s, int first_token, int *out, uint32_t kmax, bool *active) {
+    static int loaded = -1; static int *gen = NULL; static uint32_t np = 0, ng = 0, fixed = 0;
+    if (loaded < 0) {
+        loaded = 0;
+        const char *path = getenv("DS4_CENTURY_ORACLE");
+        FILE *f = path ? fopen(path, "r") : NULL;
+        if (f) {
+            long x; int line = 0; uint32_t cap = 1024; gen = malloc(cap * sizeof(int));
+            int c;
+            while (line < 2 && fscanf(f, "%ld", &x) == 1) {
+                if (line == 0) np++; else { if (ng == cap) gen = realloc(gen, (cap *= 2) * sizeof(int)); gen[ng++] = (int)x; }
+                c = fgetc(f); if (c == '\n') line++;
+            }
+            fclose(f);
+            const char *w = getenv("DS4_CENTURY_ORACLE_W"); fixed = w ? (uint32_t)atoi(w) : 0;
+            loaded = np && ng;
+            fprintf(stderr, "ds4: CENTURY ORACLE drafting from %s (prompt %u, gen %u, width %u): verifier ceiling only\n", path, np, ng, fixed);
+        }
+    }
+    *active = loaded > 0;
+    if (loaded <= 0 || !s->checkpoint.v || s->checkpoint.len < (int)np) return 0;
+    const uint32_t gi = (uint32_t)s->checkpoint.len - np;
+    if (gi >= ng || gen[gi] != first_token) return 0;
+    uint32_t k = fixed && fixed < kmax ? fixed : kmax, c = 0;
+    while (c < k && gi + 1u + c < ng) { out[c] = gen[gi + 1u + c]; c++; }
+    return c;
+}
 static int ds41_session_speculate(ds4_session *s, int first_token, int cap, int eos,
         bool ignore_eos, ds4_think_mode think_mode, float temperature, int top_k,
         float top_p, float min_p, uint64_t *rng, int *accepted, char *err, size_t errlen) {
@@ -91219,7 +91250,9 @@ static int ds41_session_speculate(ds4_session *s, int first_token, int cap, int 
         if (pld_max > (int)DS41_VERIFY_ROWS - 1) pld_max = (int)DS41_VERIFY_ROWS - 1;
     }
     const uint32_t pld_cap = (uint32_t)cap - 1u < (uint32_t)pld_max ? (uint32_t)cap - 1u : (uint32_t)pld_max;
-    const uint32_t pld = exact ? 0u : ds41_pld_propose(s, first_token, tokens + 1, pld_cap);
+    bool oracle_active = false;
+    uint32_t pld = exact ? 0u : ds41_oracle_propose(s, first_token, tokens + 1, pld_cap, &oracle_active);
+    if (!exact && !oracle_active) pld = ds41_pld_propose(s, first_token, tokens + 1, pld_cap);
     if (pld) {
         count = 1u + pld;
         for (uint32_t i = 1; i < count; i++)

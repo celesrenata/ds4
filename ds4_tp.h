@@ -26,12 +26,15 @@
 
 typedef struct ds4_tp ds4_tp;
 
+#ifndef DS4_VERIFY_WIDTH
+#define DS4_VERIFY_WIDTH 8
+#endif
 enum {
     DS4_TP_GATE_ATTN = 0,
     DS4_TP_GATE_FFN = 1,
     DS4_TP_GATES_PER_LAYER = 2,
     /* Includes the seed row as well as drafted tokens. */
-    DS4_TP_BATCH_MAX_ROWS = 8,
+    DS4_TP_BATCH_MAX_ROWS = DS4_VERIFY_WIDTH, /* -DDS4_VERIFY_WIDTH=N for width experiments */
     DS4_TP_BATCH_GATES_PER_LAYER = 2,
 };
 
