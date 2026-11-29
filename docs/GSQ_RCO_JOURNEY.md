@@ -349,3 +349,9 @@ Measured on AC power with an idle desktop (plain decode 40-42 tok/s on prompt2).
 - Wall-clock (`DS4_TEST_CODER_BENCH`): the single-token IQ1_M decode kernel reads about 209 GB/s even with cache-hot weights; one grouped expert with 5 tokens costs 78 us for gate/up.
 - Conclusion: verify MoE costs distinct experts times the per-expert IQ unpack cost, the same arithmetic limit as plain decode. Extra tokens per expert are nearly free. Only a cheaper IQ unpack (shared with plain decode) or fewer distinct experts would lower it.
 - `xctrace` cannot select a GPU counter profile from the command line (only "RT Unit Active" is recorded); limiter counters need the Instruments GUI.
+### Item 1 follow-up: cheaper IQ unpack (kept for IQ1_M)
+- Ceiling (unpack replaced by a fake; loads kept), cold weights, `DS4_TEST_CODER_COLD`: all-IQ1_M layer 0.159 -> 0.094 ms; IQ2 layers 0.147 -> 0.115 ms.
+- Kept: IQ1_M grid read from `metal/iq1s_grid_h4.metal` (generated from `ds4_metal_iq1s_grid_gpu`; each entry as two half4 of the nibble values 0/1/2), so the dot uses half operands instead of masking and int->float conversion. `DS4_METAL_DISABLE_IQ1_H4=1` restores the nibble path.
+  - All-IQ1_M layer 0.157 -> 0.129 ms (-18%). Plain decode 39.48 -> 40.31 tok/s (+2.1%, 6 alternating pairs). DSpark JSON 49.20 -> 53.52 tok/s (5 pairs); same output text, verify per cycle 85.5 -> 81.3 ms.
+  - Not bit-identical outside `--quality`: same products, but fast-math rounds the sums differently; prompt2 plain output diverges at about token 80 into an equivalent sentence. Expert errors against the float64 reference are equal or lower. `--quality` output unchanged.
+- Rejected: the same idea for IQ2_XXS/IQ2_XS (half magnitude and sign tables): 0.147 -> 0.166 ms, slower than the packed integer sign trick.
