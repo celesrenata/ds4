@@ -3908,6 +3908,10 @@ kernel void kernel_ds4_q5_K_coop_mt(
     const int K = args.ne00;
     const int M = args.ne0;
     const int N = args.ne1;
+    /* grid y = independent groups of M weight rows, N input rows and N x M outputs, packed back to back */
+    srcA += (uint64_t)tgpig.y * (uint64_t)M * args.nb01;
+    srcB += (uint64_t)tgpig.y * (uint64_t)N * args.nb11;
+    dst += (uint64_t)tgpig.y * (uint64_t)N * (uint64_t)M * sizeof(float);
     /* KS == 1: 4 simdgroups on 4 row tiles; KS == 4: 4 simdgroups split K of one row tile */
     const int row0 = KS == 1 ? ((int)tgpig.x * 4 + (int)sgitg) * NR : (int)tgpig.x * NR;
     if (KS == 1 && row0 >= M) return;

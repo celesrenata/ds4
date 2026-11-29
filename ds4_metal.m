@@ -448,6 +448,12 @@ static id<MTLComputePipelineState> g_get_rows_q4_K_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q6_K_pipeline;
 static id<MTLComputePipelineState> g_get_rows_q5_K_pipeline;
 static _Thread_local int g_q5_round_bf16_request;
+/* ds4_gpu_q5_groups_begin(G): the next Q5_K matmul is G back-to-back groups (G x out_dim weight
+ * rows, G x n_tok input and output rows); only the cooperative small-batch kernel takes it. */
+static _Thread_local uint32_t g_q5_groups_request;
+static _Thread_local int g_q5_groups_done;
+void ds4_gpu_q5_groups_begin(uint32_t groups) { g_q5_groups_request = groups; g_q5_groups_done = 0; }
+int ds4_gpu_q5_groups_end(void) { const int d = g_q5_groups_done; g_q5_groups_request = 0; g_q5_groups_done = 0; return d; }
 static _Thread_local int g_q5_round_bf16_done;
 static id<MTLComputePipelineState> g_repeat_f32_pipeline;
 static id<MTLComputePipelineState> g_concat_pipeline;
@@ -22235,8 +22241,9 @@ static int ds4_gpu_matmul_quant_impl_tensor(
             return 0;
         }
 
-        if (out_dim > UINT64_MAX / row_bytes) return 0;
-        const uint64_t weight_bytes = out_dim * row_bytes;
+        const uint32_t q5_groups = weight_type == DS4_METAL_TENSOR_Q5_K && g_q5_groups_request > 1 ? g_q5_groups_request : 1u;
+        if (out_dim > UINT64_MAX / row_bytes / q5_groups) return 0;
+        const uint64_t weight_bytes = out_dim * row_bytes * q5_groups;
         if (weight_offset > model_size || weight_bytes > model_size - weight_offset) {
             fprintf(stderr, "ds4: Metal quant tensor matmul range is outside the mapped model\n");
             return 0;
@@ -22401,7 +22408,11 @@ static int ds4_gpu_matmul_quant_impl_tensor(
                 [enc setBuffer:xbuf offset:ds4_gpu_tensor_offset(x) atIndex:2];
                 [enc setBuffer:outbuf offset:ds4_gpu_tensor_offset(out) atIndex:3];
                 if (ks4) [enc setThreadgroupMemoryLength:4u * 16u * 8u * sizeof(float) atIndex:0];
-                [enc dispatchThreadgroups:MTLSizeMake(ks4 ? ((NSUInteger)out_dim + 15u) / 16u : ((NSUInteger)out_dim + 63u) / 64u, 1, 1)
+                const bool grouped = q5_groups > 1 && (out_dim % 16u) == 0 &&
+                    ds4_gpu_tensor_bytes(x) >= x_bytes * q5_groups && ds4_gpu_tensor_bytes(out) >= out_bytes * q5_groups;
+                if (grouped) g_q5_groups_done = 1;
+                [enc dispatchThreadgroups:MTLSizeMake(ks4 ? ((NSUInteger)out_dim + 15u) / 16u : ((NSUInteger)out_dim + 63u) / 64u,
+                                                      grouped ? q5_groups : 1u, 1)
                      threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
                 ds4_gpu_end_compute_encoder(cb, enc);
                 if (!ds4_gpu_finish_command_buffer(cb, owned, "Q5_K coop small-batch")) return 0;

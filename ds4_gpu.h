@@ -3929,4 +3929,7 @@ int ds4_gpu_qwen4_mtp_combine_tensor(
 }
 #endif
 
+/* Next Q5_K matmul as G back-to-back groups (Metal cooperative small-batch kernel only); end() returns 1 if taken. */
+void ds4_gpu_q5_groups_begin(uint32_t groups);
+int ds4_gpu_q5_groups_end(void);
 #endif
