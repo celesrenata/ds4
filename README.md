@@ -2,305 +2,60 @@
   <img src="logo.svg" alt="DwarfStar logo" width="220">
 </p>
 
-**DwarfStar** aims to be the best way to run a few excellent large
-language models on consumer hardware (that is, hardware that people
-can actually own). To reach this goal, we are building
-a small native inference engine optimized first for
-**DeepSeek V4 Flash** (including the experimental vision model),
-**DeepSeek V4.1 Flash** (Metal, and text inference on CUDA),
-and additionally **GLM 5.2 and 5.3**, **GLM 5.3 Flash** and
-**DeepSeek V4 PRO**, and **Qwen3.8 Flash Next** (Metal and CUDA). The code is self-contained and
-deliberately narrow, not a general GGUF runner: you need to use the
-GGUF files the project produces, that are part of the project
-itself.
+# ds4 for the GSQ-RCO Coder on M5 Max
 
-We test things in integration: model loading, prompt rendering,
-tool calls, KV state, the HTTP server, and the coding agent are built and tested together.
-The repository also includes tools and data for GGUF, imatrix, quality, and speed.
+This fork of [ds4](https://github.com/antirez/ds4) runs one model on one machine: the ISTA-DASLab **GSQ-RCO Coder** (a DeepSeek V4.1 Flash derivative) on an **Apple M5 Max with 128 GB**. It serves coding agents through an OpenAI-compatible server, with a context of up to 1M tokens.
 
-## Supported hardware
-
-* **Metal**, the primary target, on Macs with 64 GB (for Qwen Flash next) and 96 GB or more (for DeepSeek and GLM). Smaller machines can use SSD streaming. SSD streaming is also needed in order to run very large models such as full GLM 5.x (not Flash) on 128GB systems.
-* **NVIDIA CUDA**, the DGX Spark is our main gaol. DwarfStar also supports multi-GPU systems that are not supported by other backends, for instance it can run DeepSeek v4 Flash on Ada Lovelace cards.
-* **ROCm** on Strix Halo systems such as the Framework Desktop.
-
-This project would not exist without **llama.cpp and GGML**, make sure to read
-the acknowledgements section, a big thank you to Georgi Gerganov and all the
-other contributors.
-
-**Model support is intentionally opportunistic**. The project follows the best open
-weights for useful local machine sizes, especially 128 GB laptops and 256/512 GB
-workstations. A model may be removed when a better replacement arrives.
-
-# So, what can I do with this software?
-
-* You can run a very capable models in your consumer hardware, a MacBook, a DGX Spark, or a Strix Halo for example. Even if you have not enough RAM, with SSD streaming, you can run it at a decent speed.
-* You can use multiple CUDA cards as a multi-user LLM server. Ada Lovelace, including L40S, is supported: newer models can run here even when their other inference implementations require newer GPUs. Our eight-L40S Flash setup has reached about 126 t/s aggregate generation with 16 sessions.
-* Using two 128 GB Macs connected with RDMA, you can run 4-bit DeepSeek Flash or GLM 5.3 Flash with tensor parallelism. Larger GLM 5.2 quants need larger machines, such as Mac Studios.
-* You can also use pipeline paralellism to glue together multiple systems to sum their RAM and run larger models.
-
-## Motivations
-
-* Capable open-weight models now fit on high-end personal machines.
-* DeepSeek V4 Flash and PRO, GLM 5.2, tolerate aggressive routed-expert quantization.
-* Compressed KV caches and fast local SSDs make long contexts practical.
-* The idea of an inference system specialized for a few models.
-
-# AI full disclosure
-
-* This software is developed with **strong assistance from AI coding agents** and with humans leading the ideas, testing, and debugging. We say this openly because it shaped how the project was built. If you are not happy with AI-developed code, this software is not for you. The acknowledgement below is equally important: this would not exist without `llama.cpp` and GGML, largely written by hand.
-
-## Acknowledgements to llama.cpp and GGML
-
-`ds4.c` does not link against GGML, but it **exists thanks to the path opened by the
-llama.cpp project and the kernels, quantization formats, GGUF ecosystem, and hard-won
-engineering knowledge developed there**.
-We are thankful and indebted to [`llama.cpp`](https://github.com/ggml-org/llama.cpp)
-and its contributors. Their implementation, kernels, tests, and design choices were
-an essential reference while building this DeepSeek V4 specific inference path.
-Some source-level pieces are retained or adapted here under the MIT license: GGUF
-quant layouts and tables, CPU quant/dot logic, and certain kernels. For this
-reason, and because we are genuinely grateful, we keep the GGML authors copyright
-notice in our `LICENSE` file.
-
-## Status
-
-The software is currently very fast changing. Consider it beta quality.
-Before each release, a big QA run is executed, however instabilities
-and regressions are definitely possible.
-
-# How to use this project?
-
-I (Salvatore) believe that the way projects should be shipped and used changed because of AI. The main differences today are:
-
-1. With AI, users can modify the software in significant ways with low efforts, costs, and even lacking deep domain knowledge about the task they want to accomplish. For instance, a DwarfStar user with a specific hardware setup can ask a coding agent to improve the inference speed of this software for the specific hardware setup, asking the model to reach the maximum prefill and generation speed without impacting correctness, and also asking to do a deep QA pass.
-2. Similiarly, because of "1", software may be shipped in a different way than before. It must be more a working template for the biggest use cases, without trying to cover every possible setup. If DwarfStar showcases a few good implementations of tensor parallel execution, the code will work as a rail for implementing the same feature in specific conditions, for a new model, and so forth.
-
-So, while this project attempts to be usable for the featured models and the most common hardware setups, I ask you, if you have access to coding agents, to consider using coding agents as an interface to discover the project, make modifications, create personalized setups. This way you can likely do more than what we ship, and certain things that are not documented or implemented, and that you require, are potentially very easy to achieve.
-
-## Start Here
-
-```sh
-git clone https://github.com/antirez/ds4.git
-cd ds4
-```
-
-Choose your build. The platform guides cover prerequisites, memory sizing,
-and hardware-specific setups:
-
-| Platform guide | Build |
-| --- | --- |
-| [Metal on Apple Silicon](docs/METAL.md) | `make` |
-| [DGX Spark](docs/DGX_SPARK.md) | `make cuda-spark` |
-| [Strix Halo / Framework Desktop](docs/STRIX_HALO.md) | `make strix-halo` |
-| [One or more CUDA cards, including Ada/L40S](docs/CUDA_MULTI_GPU.md) | `make cuda-generic` |
-
-For a first run on a 96 or 128 GB machine, download DeepSeek V4 Flash Q2:
-
-```sh
-./download_model.sh ds4f-q2
-```
-
-Downloads go in `gguf/`. Repeat the command to resume an interrupted download.
-Leave memory for the context and runtime buffers as well as the model.
-See [other models](docs/MODELS.md) or use [SSD streaming](docs/SSD_STREAMING.md)
-on a smaller Mac.
-
-## Everyday Use
-
-Once built and with a model downloaded:
-
-```sh
-./ds4
-./ds4 -p "Explain Redis streams in one paragraph."
-./ds4-agent
-./ds4-server --ctx 32768
-```
-
-The default model is `ds4flash.gguf`, a link updated by main-model downloads.
-Pass `-m FILE` to choose explicitly. Commands normally run from the repository
-root; use `--chdir /path/to/ds4` when launching elsewhere.
-
-The server listens at `http://127.0.0.1:8000` by default; see [serving](docs/SERVER.md)
-for API access and multiple sessions.
-
-The interactive CLI keeps a multi-turn conversation. Use `/help`, `/read FILE`,
-`/ctx N`, and `/quit`. Ctrl+C interrupts generation and returns to the prompt.
-Run each binary with `--help` for its full options.
-
-### Native coding agent
-
-`ds4-agent` runs inference directly, without a separate HTTP server. It keeps
-the token history and live model state together, shows prefill progress, and
-uses the model's native tool format. DeepSeek and GLM have their own templates.
-
-Use `/hints on` for occasional, brief explanations of the programming choices
-behind the work, and `/hints off` to stop them. Changes take effect at the next
-conversation boundary without rebuilding the cached context. New and resumed
-sessions start with hints off.
-
-Sessions are stored in `~/.ds4/kvcache`:
-
-| Command | Action |
-| --- | --- |
-| `/save` | Save the current session |
-| `/list` | List saved sessions |
-| `/switch <sha>` | Resume a session |
-| `/del <sha>` | Delete a saved session |
-| `/strip <sha>` | Keep text and title, removing the large KV payload |
-
-Compatible local KV snapshots avoid rebuilding the prompt. Stripped sessions
-and network TP restores require prefill. Sessions containing images cannot yet
-be saved. Saved conversations and traces may contain private information.
-
-For Pi, OpenCode, Codex CLI, or Claude Code, use `ds4-server` instead and follow
-the [client setup guide](docs/CLIENTS.md).
-
-### Models, images, and speculation
-
-[Models and vision](docs/MODELS.md) lists the supported downloads and memory
-requirements. DeepSeek Vision Experimental uses a different checkpoint from
-Flash 0731; GLM 5.3 Flash and Qwen3.8 Flash Next add vision to the same text
-model through a separate encoder.
-
-DeepSeek V4.1 Flash text and vision run on Metal; text also runs on a DGX Spark.
-Q2 runs with SSD streaming on one 128 GB Mac or Spark, or resident across two
-Macs or two Sparks using RDMA. Q4 needs SSD streaming or a 512 GB Mac.
-Engram tables remain on disk in every mode, so use a fast
-local SSD. See the [model guide](docs/MODELS.md#deepseek-v41-flash) for downloads
-and setup.
-
-With the matching encoder passed as `--vision FILE`, use `/read image.png`
-in the CLI or `view_image` in the native agent.
-
-Qwen3.8's smaller Q2 release has **41.73 GiB** of main/MTP weights,
-with imatrix IQ2_XXS gate/up experts and padded Q2_K down projections.
-It is the starting option for 64 GB Macs.
-The GGUF also contains 95.37 GiB of original BF16 n-grams, read directly
-from disk rather than loaded into RAM. Keep it on a fast SSD. Start with 8K context:
-
-```sh
-./download_model.sh qwen38-q2
-./ds4 --ctx 8192 --prefill-chunk 1024
-```
-
-The download fetches one 137.10 GiB file and updates `ds4flash.gguf`.
-Add `--mtp` for speculative decoding. The larger
-`qwen38-q4k` target is also available. Download the optional vision encoder
-with `./download_model.sh qwen38-vision` and pass it with `--vision`.
-See [Qwen setup](docs/QWEN38_FLASH_NEXT.md) for details.
-
-Speculative decoding is opt-in. GLM and Qwen use `--mtp`; V4 Flash DSpark needs a matching
-support GGUF. It can improve generation, but not every workload benefits.
-Read [speculative decoding](docs/SPECULATIVE_DECODING.md) for setup and the
-difference between default opportunistic sampling and `--mtp-exact-sampling`.
-
-### Output and power
-
-Thinking is enabled by default. Use `--nothink` or `/nothink` for direct
-answers, and `--think` or `/think` to enable it again.
-For V4.1, `ds4` and `ds4-agent` also accept
-`--think-level 25` or `/think 25`: 1 to 100 sets the reasoning effort, and
-0 disables thinking. `--think` selects 75, `--think-max` selects 100.
-Changing the level in a conversation rebuilds its cached prefix.
-The normal sampling defaults are temperature 1, top-p 1, and min-p 0.05;
-`--temp 0` selects greedy output.
-
-For DeepSeek V4, `--power N` trades throughput for lower sustained GPU load.
-The default is 100. V4.1 and GLM currently require `--power 100`.
-
-DeepSeek V4 Flash and GLM 5.3 Flash also support directional steering. Load a
-vector with `--dir-steering-file FILE`; `/steer F` adjusts its scale for
-subsequent tokens in a local CLI or agent session, without rebuilding the
-existing KV cache. See [steering documentation](dir-steering/README.md).
-
-`--prefix-file FILE` preloads complete `USER:` / `ASSISTANT:` pairs before
-the live conversation. A turn marker must start a line, roles must alternate,
-and the last turn must be `ASSISTANT:`.
-
-## Capability Evaluation
-
-`ds4-eval` runs embedded capability regression tests against a real GGUF.
-These are DwarfStar integration checks, not official leaderboard scores.
-
-```sh
-./ds4-eval -m ds4flash.gguf --trace /tmp/ds4-eval.txt
-./ds4-eval -m ds4flash.gguf --suite hard-smoke
-./ds4-eval -m ds4flash.gguf --suite hard --retry-incomplete
-```
-
-The default suite is `core`; `--suite all` runs core and hard cases.
-`--list-cases` lists tests without loading a model. `--plain` selects
-non-interactive output, and `--regrade-trace FILE` scores an existing trace
-without generating again. Sources and licenses are in [EVAL_DATA.md](EVAL_DATA.md).
-For inference correctness and release checks, read [testing](docs/TESTING.md).
+The model loads from its original quantized files without conversion or requantization. It runs fully in memory, and speculative decoding (DSpark) makes it faster.
 
 ## Speed
 
-This recorded DeepSeek V4 Flash Q2 sweep uses an M5 Max with 128 GB RAM,
-2048-token continued-prefill intervals, and 128 greedy generation tokens per
-frontier. It is a baseline, not a fresh benchmark of every commit.
+| | tok/s |
+|---|---|
+| Plain decoding | about 43 |
+| DSpark, general coding | 45-57 |
+| DSpark, code edits | about 70 |
+| Century build, code edits | about 95-106 |
 
-![M5 Max Flash Q2 throughput](speed-bench/m5_max_ts.svg)
+Prompt processing runs at about 470 tok/s on a 3K-token prompt and 650-840 tok/s on long ones. Retrieval works at 1M tokens. Details: [benchmarks](docs/GSQ_RCO_BENCHMARKS.md).
 
-See [performance and benchmarking](docs/PERFORMANCE.md) for the full numbers,
-DGX Spark results, comparison conditions, and benchmark commands.
+## Set up
 
-### GSQ-RCO Coder on M5 Max
+```sh
+make
+./download_model.sh ds41f-gsq-rco-coder --dir ~/ai/models/deepseek-1017-coder
+python3 gguf-tools/deepseek41_coder_manifest.py ~/ai/models/deepseek-1017-coder \
+    ~/ai/models/ds4/DeepSeek-V4.1-Flash-1017-Q1.gguf \
+    ~/ai/models/deepseek-1017-coder/ds4-coder-manifest.gguf
+```
 
-These numbers are for the ISTA-DASLab GSQ-RCO Coder (DeepSeek V4.1 Flash 1017), fully resident on an M5 Max with 128 GiB.
-Each run is a fresh greedy `--nothink` process, and each figure is the median of up to three runs, in tokens per second.
-"Before" is the previously deployed engine (392b0be); "now" is 291819a.
+- The download is about 183 GB.
+- The manifest is a small file that points at the downloaded shards, so the weights are not copied.
+- The DSpark drafter is a separate 8 GB file: see [converting the V4.1 drafter](gguf-tools/README.md#convert-v41-dspark).
 
-| Workload | Prompt tokens | Prefill now | Plain decode before | Plain decode now | DSpark decode now |
-|---|---|---|---|---|---|
-| Code edit | 1,307 | 465 | 32.8 | 42.9 | **70.0** |
-| JSON tool calls | 88 | 128 | 33.8 | 44.2 | **56.8** |
-| Code generation | 69 | 119 | 34.1 | 44.0 | **47.0** |
-| Code review | 2,939 | 470 | 32.8 | 42.6 | **44.6** |
-| Retrieval, 30K (5/5) | 29,553 | 798 | 32.4 | 42.5 | **49.6** |
-| Retrieval, 128K (5/5) | 131,770 | 839 | 32.0 | 41.5 | **55.2** |
-| Retrieval, 1M (5/5) | 1,030,254 | 655 | 28.9 | 38.1 | **46.5** |
+## Run
 
-DSpark uses the `DeepSeek-V4.1-Flash-1017-DSpark-MXFP4` drafter with hybrid prompt-lookup drafting.
-The deployed server runs DSpark at a 1M context, with 92 GiB planned.
-`--quality` output is unchanged.
-Full table, method and raw data: [GSQ-RCO Coder benchmarks](docs/GSQ_RCO_BENCHMARKS.md).
+```sh
+./ds4-server -m ~/ai/models/deepseek-1017-coder/ds4-coder-manifest.gguf \
+    --mtp-model DeepSeek-V4.1-Flash-1017-DSpark-MXFP4.gguf --dspark \
+    --ctx 1048576 --port 8085 --kv-disk-dir ~/ai/kv-cache/coder
+```
 
-### Project Century (development branch, not deployed)
+At a 1M context this plans about 92 GB of memory. Run only one ds4 process at a time. For a quick test without the server: `./ds4 -m ...manifest.gguf -p "..."`.
 
-Project Century makes DSpark check up to 64 guessed tokens at once instead of 8, so code edits that copy text from the prompt run faster. Same-session comparison with the deployed build, median tok/s:
+## Project Century
 
-| Workload | Deployed 291819a | Century | Output |
-|---|---|---|---|
-| Code edit | 62.1 | **95.1** (+53%) | identical |
-| JSON tool calls | 53.7 | 51.3 | identical |
-| Code generation | 41.2 | 39.1 | identical |
-| Code review | 39.0 | 35.9 (-8%) | differs at a near tie |
-| 30K / 128K retrieval | 45.1 / 50.7 | 45.3 / 48.2 | identical, 5/5 |
-| 1M retrieval | 46.5 (earlier session, not comparable) | 44.0 | 5/5 |
+Project Century is an experimental build that checks up to 64 guessed tokens at once instead of 8. On code edits that copy text from the prompt it is about 50% faster. Other workloads are unchanged, and code review is slightly slower. It is not deployed and not yet tested as the server. See [Project Century](docs/PROJECT_CENTURY.md).
 
-This session ran about 10% slower than the table above because of background load, so compare these two columns with each other. In quieter sessions Century reached 97-106 tok/s on code edits. Only prompts whose output copies from the prompt gain. The edit figure comes from one prompt, and code review gets slightly slower.
+## Documentation
 
-Build with `-DDS4_VERIFY_WIDTH=64` and run with `DS4_DSPARK_PLD_MAX=63`; the default build is unchanged. It has not been tested as the server yet. Details, switches, tests and open items: [Project Century](docs/PROJECT_CENTURY.md).
+- [Setup details](docs/GSQ_RCO_CODER.md)
+- [Deployment and rollback](docs/GSQ_RCO_DEPLOYMENT.md)
+- [Benchmarks](docs/GSQ_RCO_BENCHMARKS.md)
+- [Quality](docs/GSQ_RCO_QUALITY.md)
+- [Project Century](docs/PROJECT_CENTURY.md)
+- [Upstream ds4 README](docs/UPSTREAM_README.md), covering the other models and hardware the engine still supports
 
-## Detailed Guides
+## Credits
 
-- [Models and vision](docs/MODELS.md): Flash, PRO, GLM, Qwen, and matching encoders.
-- [Qwen3.8 Flash Next](docs/QWEN38_FLASH_NEXT.md): model setup, MTP, vision, and validation.
-- [SSD streaming](docs/SSD_STREAMING.md): run larger than RAM and size the cache.
-- [Inference across machines](docs/DISTRIBUTED.md): two-Mac TP/RDMA and layer pipelines.
-- [Speculative decoding](docs/SPECULATIVE_DECODING.md): DSpark, GLM and Qwen MTP, and sampling.
-- [Project Century](docs/PROJECT_CENTURY.md): wide DSpark verification for the GSQ-RCO Coder (development).
-- [Serving](docs/SERVER.md): APIs, images, batching, and disk KV caches.
-- [Coding agent clients](docs/CLIENTS.md): Pi, OpenCode, Codex CLI, and Claude Code.
-- [Performance](docs/PERFORMANCE.md): reproducible measurements and recorded baselines.
-- [Testing and development](docs/TESTING.md): regression tests, debugging, and model-building tools.
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before sending a pull request.
-
-## Logo
-
-The DwarfStar logo was designed by hand by Salvatore Sanfilippo, made more
-graphical with AI, and manually reworked by Ben Gnomino, whose human touch made
-it rock.
+Built on [ds4](https://github.com/antirez/ds4) by Salvatore Sanfilippo and contributors. ds4 in turn builds on [llama.cpp](https://github.com/ggml-org/llama.cpp) and GGML: quantization formats, kernels and much of the engineering knowledge come from there. MIT license; see `LICENSE`.
