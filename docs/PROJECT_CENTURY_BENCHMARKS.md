@@ -90,6 +90,7 @@ Not shown: whether the wide verifier gives the same top-1 as narrow verification
 ## The 9-row cliff: cause and fix (2025-11-28)
 ### Cause (encoder timeline, `DS4_METAL_ENCODER_TIMELINE=FILE`, oracle drafts)
 GPU kernel time per verify cycle: 115 ms at 8 rows, 224 ms at 9. Raw: `docs/data/century/timeline_verify_8_vs_9_rows_2025-11-28.txt`.
+The per-kernel split is reproducible with `speed-bench/tl_agg.py` (groups long verify batches and reports per-kernel ms) and `speed-bench/tl_agg2.py` (profile after the last prefill batch). They read raw timeline files such as `tl_8.txt`, `tl_9.txt`, `tl_16.txt`; those ~26 MB timelines are not committed, so regenerate them with `DS4_METAL_ENCODER_TIMELINE=FILE` first.
 - Dense Q5_K: the 2-8 row cooperative kernels (about 21 ms) gave way to the classic `kernel_mul_mm_q5_K_f32` (96 ms).
 - Routed experts: the grouped kernels (`kernel_ds4_grp_*`, about 46 ms) gave way to per-token `kernel_mul_mv_id_*` (67 ms).
 ### Fix 1: `kernel_ds4_q5_K_coop_wide` (metal/dense.metal)
