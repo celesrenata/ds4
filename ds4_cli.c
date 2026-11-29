@@ -613,7 +613,7 @@ static int run_sampled_generation(ds4_engine *engine, const cli_config *cfg, con
         }
         if (ds4_token_is_stop_for_think_mode(engine, token, think_mode)) break;
 
-        int toks[17];
+        int toks[DS4_SPEC_ACCEPT_MAX];
         int ntok = 0;
         if (ds4_engine_mtp_draft_tokens(engine) > 1 &&
             getenv("DS4_MTP_SPEC_DISABLE") == NULL) {
@@ -1619,7 +1619,7 @@ static int run_chat_turn(ds4_engine *engine, cli_config *cfg, repl_chat *chat,
         }
         if (ds4_token_is_stop_for_think_mode(engine, token, think_mode)) break;
 
-        int toks[17];
+        int toks[DS4_SPEC_ACCEPT_MAX];
         int ntok = 0;
         if (ds4_engine_mtp_draft_tokens(engine) > 1 &&
             getenv("DS4_MTP_SPEC_DISABLE") == NULL) {
