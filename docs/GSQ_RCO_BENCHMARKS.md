@@ -26,6 +26,7 @@ Raw data: `docs/data/gsq_rco_bench_final_2025-11-28.json`.
 | Retrieval, 30K (5/5 both) | 29,553 | plain | 689 | **798** | 32.4 | **42.5** | +31% |
 | Retrieval, 30K (5/5 both) | 29,553 | DSpark | 676 | **773** | 32.6 | **49.6** | +52% |
 | Retrieval, 128K (5/5 both) | 131,770 | plain | 729 | **839** | 32.0 | **41.5** | +29% |
+| Retrieval, 1M (5/5) | 1,030,254 | DSpark | about 520 (older build, plain) | **650** | about 29 (older build, plain) | **46.5** | |
 
 All rates are tokens per second.
 
@@ -34,8 +35,8 @@ Notes:
 - **DSpark** now beats plain decode on every workload here, including code review, where it used to lose (27.1 vs 32.8 before).
   - Code edits gain most (70 tok/s): copied spans are drafted by prompt lookup, up to 7 tokens per verify.
 - **Prefill on 69-88 token prompts** is per-request overhead, not throughput. The small before/after differences there are noise.
-- **Production** (`com.celes.deepseek-v41-1017-server`, port 8085) runs plain decode at `--ctx 1048576`. The DSpark rows are what `--dspark` would give.
-- **Not re-measured on 291819a:** 1M context. The last 1M result was on an earlier build: 5/5 retrieval at 1,027,259 tokens, prefill about 520 tok/s, decode about 29 tok/s.
+- **Production** (`com.celes.deepseek-v41-1017-server`, port 8085) runs DSpark at `--ctx 1048576`, one resident session (92.12 GiB planned). The server log shows 72.7-73.7 tok/s decode on code edit and 58.6 on JSON.
+- **1M:** 5/5 retrieval at 1,030,254 tokens with DSpark on 291819a (one run). The 1M "before" figures come from an earlier build in plain decode (1,027,259 tokens), not from 392b0be.
 - `--quality` output is unchanged by the speed work.
   - Outside `--quality`, greedy output is not bit-identical to 392b0be. Several kernels changed their summation order (see `docs/GSQ_RCO_JOURNEY.md`).
 

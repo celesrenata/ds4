@@ -2,7 +2,20 @@
 
 Status: **deployed 2025-11-28 in the existing slot** (user decision: replace the Q2 server in place, no separate backend). The "Proposed additions" section below is the unused alternative.
 
-Applied in `~/sources/m5max-darwin-flake` (uncommitted, alongside the owner's own pending edits): `ds4Coder` = this branch at 392b0be (fetchFromGitHub), wrapper `deepseek-v41-coder-server`, and launchd agent `com.celes.deepseek-v41-1017-server` now runs it: port 8085, ctx 1048576, no SSD streaming, no DSpark, `DS4_LOOP_GUARD=0` (keeps the deployed engine's previous no-guard behaviour), KV dir `~/ai/kv-cache/deepseek-v4.1-flash-1017-gsq-rco-coder` (60 GiB cap).
+Current configuration (flake `modules/shared/deepseek-v4-packages.nix`, `modules/darwin/deepseek-v4-server.nix`):
+- `ds4Coder` is this branch at 291819a (fetchFromGitHub; previously 392b0be).
+- The launchd agent `com.celes.deepseek-v41-1017-server` runs the wrapper `deepseek-v41-coder-server`:
+  - port 8085, ctx 1048576, no SSD streaming;
+  - DSpark on (`--mtp-model ~/ai/models/ds4/DeepSeek-V4.1-Flash-1017-DSpark-MXFP4.gguf --dspark`);
+  - `DS4_LOOP_GUARD=0`;
+  - KV dir `~/ai/kv-cache/deepseek-v4.1-flash-1017-gsq-rco-coder` (60 GiB cap).
+- No `--batched-session`: the server's batched decode loop has no DSpark path, so speculation needs the single resident session. Concurrent requests queue (two parallel requests both completed in testing).
+- 92.12 GiB planned at ctx 1048576 (drafter 7.48 GiB).
+- To return to plain decode, drop `--mtp-model`/`--dspark` and restore `--batched-session 1`.
+
+1M gate on the deployed build and settings (291819a, DSpark, ctx 1048576), 2025-11-28: 1,030,254-token retrieval prompt, 5/5, prefill 649.6 tok/s, decode 46.5 tok/s, peak process footprint 17.1 GB plus mapped weights.
+
+Server-side decode with DSpark (server log, 256 tokens): code edit 72.7 and 73.7 tok/s, JSON tool calls 58.6 tok/s.
 
 Verified after `darwin-rebuild switch`: `/v1/models` on 8085 reports the Coder; context buffers 16.3 GiB at ctx 1048576; process footprint 13 GB plus mapped weights; system memory 34% free. Chat via 8085, via local-model-proxy :7777 (`ds4-deepseek-v41`), and via OmniRoute :20128 (`llamacpp/ds4-deepseek-v41`, tool call returned in 2.2 s) all work.
 
@@ -16,7 +29,8 @@ Menagerie -> OmniRoute :20128 (connection "stabulous-m5max", provider llama-cpp,
           -> local-model-proxy :7777 (~/.config/local-model-proxy/models.json, home-manager)
           -> backend "deepseek-v41-1017": launchd gui/$UID/com.celes.deepseek-v41-1017-server
              http://127.0.0.1:8085/v1, coexist=true, max_concurrent=2,
-             upstream_model deepseek-chat, model_names ds4-deepseek-v41-1017, deepseek-v4.1-flash-1017, ds4-deepseek-v41
+             upstream_model deepseek-chat (thinking off), model_names ds4-deepseek-v41-1017, deepseek-v4.1-flash-1017, ds4-deepseek-v41,
+             deepseek-v4.1-flash-1017-gsq-rco-coder, ds4-deepseek-v41-coder, ds4-coder
 ```
 
 The proxy starts launchd-backed servers on demand and applies its coexistence rules.
@@ -33,7 +47,7 @@ ds4-server --chdir <ds4 share dir with metal/> \
 ```
 
    Use a **separate** `--kv-disk-dir`: a server deletes cache files from another model when it meets them (measured).
-   No `--ssd-streaming`, no `--dspark` (DSpark is slower on the Coder today; see GSQ_RCO_JOURNEY.md).
+   No `--ssd-streaming`. (This unused proposal predates the DSpark speedups; the deployed slot now runs DSpark.)
 
 2. local-model-proxy backend entry:
 

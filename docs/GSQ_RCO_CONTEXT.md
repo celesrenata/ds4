@@ -13,3 +13,4 @@ Probe: `tests/gsq_rco_context_probe.py` (real ds4 sources as haystack; rule at t
 With TensorOps experts (42df950): 29,553 tokens 745 tok/s (5/5), a later repeat 707 tok/s.
 
 Caveats: one seed per size; the probe tests retrieval and one contradiction, not long-horizon reasoning. Prefill throughput is the whole-prompt average; per-segment throughput is not yet recorded. The ds4 graph's planned memory is dominated by fixed buffers; compressed attention state grows slowly (about 1.8 GiB from 64K to 256K). Measured peak RSS excludes the mapped weights.
+1M gate on engine 291819a with DSpark (the deployed settings), ctx 1048576: 1,030,254 tokens, 5/5, prefill 649.6 tok/s, decode 46.5 tok/s, 92.12 GiB planned. The same build without DSpark measured 29,553 tokens at 798 tok/s and 131,770 tokens at 839 tok/s (5/5 both; docs/GSQ_RCO_BENCHMARKS.md).
