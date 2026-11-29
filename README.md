@@ -152,7 +152,7 @@ greedy generation tokens per frontier:
 | DGX Spark, 128 GB | 65536 | 822.98 t/s | 13.84 t/s |
 
 These are **upstream baselines**, not fork measurements. The fork's own
-measured gains, as recorded in its commits and docs, are:
+measured results, from the workflow reports in `.agents/tasks/`, are:
 
 ### V4.1 SSD decode queue (M2 Ultra, 192 GiB)
 
@@ -196,6 +196,61 @@ Combined candidate + validation tree (`8da8039`), with slab residency and
 queue enabled, measured decode 16.26 t/s at 2K, 16.14 at 8K, 14.66 at 32K
 (512/128 generated tokens). These are integration observations, not isolated
 gains attributable to one PR.
+
+### Upstream sync benchmarks (M5 Max, 128 GiB, V4.1 Flash 1017 Q2, SSD streaming)
+
+From `.agents/tasks/upstream-sync-report.md`, `--ssd-streaming --ssd-streaming-cache-experts 40GB`, ctx 2048/4096/8192, 64 gen tokens, 2 runs per build, interleaved:
+
+| ctx | metric | main r1 | main r2 | upstream r1 | upstream r2 | merged r1 | merged r2 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048 | decode | 13.03 | 12.50 | 15.44 | 17.72 | 16.31 | 14.98 |
+| 4096 | decode | 13.51 | 13.01 | 16.25 | 18.40 | 16.65 | 16.05 |
+| 8192 | decode | 12.78 | 14.77 | 15.77 | 18.01 | 16.84 | 16.18 |
+| 2048 | prefill | 132.52 | 115.83 | 102.42 | 123.58 | 107.33 | 97.51 |
+| 4096 | prefill | 113.66 | 109.91 | 96.88 | 115.47 | 111.62 | 89.09 |
+| 8192 | prefill | 188.35 | 210.30 | 184.83 | 223.32 | 201.11 | 171.90 |
+
+Means: **decode main 13.27, upstream 16.93, merged 16.17 tok/s**; **prefill main 145.1, upstream 141.2, merged 129.8 tok/s**. Compressed KV: main/merged 15.3/19.5 MB packed rows; upstream 24.1/37.2 MB f32 rows.
+
+Takeaways: merged decode is ~+22% over our main (16.2 vs 13.3), ~4.5% below plain upstream on average but within run-to-run spread (upstream 15.4 vs 17.7 at 2048), so not a proven regression. Prefill is within noise. The suspected cause: our packed/fp16 compressed rows vs upstream's f32-only fused decode staging kernel; a `DS4_V41_COMP=f32` check gave 15.3/17.3/16.0 tok/s — inside noise, unconfirmed.
+
+### Q2 chase (M5 Max, 128 GiB, V4.1 Flash 1017 Q2, 40GB cache)
+
+From `.agents/tasks/q2-chase/results.md`, baseline `ds4-bench` (64 gen, ctx 2048/4096/8192, step-mul 2, 6 pooled runs):
+
+| ctx | decode mean | sd | range | prefill mean | sd | range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048 | 14.84 | 4.12 | 6.89..17.33 | 125.9 | 12.4 | 115.7..149.2 |
+| 4096 | 17.59 | 0.85 | 16.20..18.59 | 112.2 | 16.2 | 81.7..128.7 |
+| 8192 | 16.67 | 0.99 | 14.68..17.30 | 215.7 | 10.0 | 200.0..225.5 |
+
+Noise floor: A vs B of the identical binary differed up to 16% (2048 decode cold outlier), ~7% at 4096/8192 decode, ~6% prefill. Treat deltas under ~7% (decode 4096/8192) and ~15% (prefill, 2048 decode) as noise.
+
+**Cache-size sweep (final ds4-bench, 3 rounds interleaved 10/20/30/40/50GB):**
+
+| cache | dec 2048 | dec 4096 | dec 8192 | pre 2048 | pre 4096 | pre 8192 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10GB | 9.92 | 10.29 | 9.54 | 139 | 131 | 236 |
+| 20GB | 11.27 | 11.68 | 11.04 | 126 | 124 | 223 |
+| 30GB | 13.17 | 14.45 | 14.13 | 119 | 120 | 226 |
+| 40GB | 16.63 | 17.99 | 17.48 | 122 | 112 | 223 |
+| 50GB | 19.80 | 20.45 | 19.99 | 123 | 111 | 212 |
+
+Decode scales near-linearly with cache (~+3 tok/s per 10GB from 20GB up, outside noise between every step ≥20GB). Prefill is flat (inside noise).
+
+**Final predicted rates (M5 Max, 1017 Q2, 40GB cache, final branch):**
+
+| Context | Decode | Prefill |
+| --- | ---: | ---: |
+| 2048 | ~16.6-17 tok/s | ~120-130 tok/s |
+| 4096 | ~17.5-18 tok/s | ~112-120 tok/s |
+| 8192 | ~17-17.5 tok/s | ~215-230 tok/s |
+
+Everyday: decode **~17-18 tok/s** warm cache (~12-13 tok/s first 20-30 s cold), prefill **~110-130 tok/s** short prompts, **~200-230 tok/s** long prompts.
+
+**Memory:** RSS is cache + ~2.8 GiB. Free% min 58/51/42/36/28 at 20/30/40/50/60GB. Pressure stays normal, swapouts 0 at every size. Under an incompressible hog, macOS reached warn after +27-29 GiB (30GB cache) or +22-24 GiB (40GB cache) of new app memory; decode slowed 14% (30GB: 11.69→10.00) and 11% (40GB: 12.68→11.29); prefill unchanged; no swap; ds4 never failed.
+
+**Q2 chase summary:** two upstream fixes kept (#1125 expert-cache race/leak, #1241 ragged-tail compressor replay), both correctness-only, no speed/memory change outside noise. Four candidates tried and reverted: #1321, #1033, #1010 (no measurable win), plus residency-set flag #1332/#931 (cannot affect streaming mode). #1234/#1236 already in tree. #1119 is an issue, not a PR. Greedy output byte-identical to baseline on every gate (sha prefix `74ba145e8d3322b4`). Net: quality unchanged, desktop usability unchanged, speed unchanged. The real lever is expert cache size, trading decode speed against free RAM. Speed gains from the crawled PRs are not available on this config.
 
 ### Hotlist seeding (M5 Max)
 
@@ -250,6 +305,123 @@ The fork's own docs are explicit about limits:
 - CUDA/ROCm hardware and full legacy `make test` were not run for the
   focused V4.1 results.
 - The combined integration tree's numbers are not isolated PR gains.
+
+### Project Century: wide speculative verification (development branch, not deployed)
+
+Project Century lifts the 8-row limit on DSpark verification so prompt-lookup
+drafts of copied code can run up to 63 tokens per cycle. Build it with:
+
+```sh
+make CFLAGS="-O3 -ffast-math -mcpu=native -std=c99 -DDS4_VERIFY_WIDTH=64"
+```
+
+The default build keeps 8 rows. The new kernels run only inside a verify step.
+
+**Oracle width sweep (M5 Max, 128 GiB):**
+
+| Rows | tok/s | Prefill t/s | Decode t/s |
+| --- | ---: | ---: | ---: |
+| 48 | 91.3 | 527 | 587 |
+| 64 | 119.6 | 535 | 607 |
+
+Findings: marginal row cost is about 5 ms between 6 and 8 rows, then a cliff
+at 9 rows (+94 ms), where the 2-8 row kernels (expert dedup, small-batch Q5_K)
+stop applying; beyond the cliff the cost is about 11-12 ms per row until 24
+rows, then a second regime from 32 rows (324 ms for 32, 535 ms for 64, about
+8 ms per row marginal) where the prefill-class kernels take over. Memory grows
+about 1.4 MB per verify row. Widths 9-24 are slower than 8 rows. The oracle
+number at 64 rows (119.6) is a ceiling.
+
+**Real drafts: prompt-lookup cap 7 vs 63 (the 8-row limit lifted), edit prompt,
+380 tokens, index drafts, 4 alternating pairs, output byte-identical in every
+pair:**
+
+| Cap | Decode tok/s (4 runs) | Mean |
+| --- | ---: | ---: |
+| 7 (current) | 64.9, 65.0, 64.3, 65.0 | 64.8 |
+| 63 (64-row verify) | 95.0, 95.9, 98.9, 98.4 | 96.9 (+49%) |
+
+Single runs at caps 15 / 31: 59.9 / 81.5. The linear-cost controller
+(`DS4_DSPARK_PLD_CTL=1`) lost at every cap (71-72 tok/s at cap 63) because the
+real cost curve is not linear: it needs the measured cost table.
+
+**Wide verify with real drafts across prompts, 3 alternating runs each, 256
+tokens, greedy, DSpark, AC power, build `-DDS4_VERIFY_WIDTH=64`:**
+
+| Prompt | cap 7 | cap 63 | cap 63 + controller |
+| --- | ---: | ---: | ---: |
+| Code edit | 68.9 | 98.7 (+43%) | 93.4 (+36%) |
+| Code review (2.9K prompt) | 43.8 | 41.6 (-5%) | 43.8 (0%) |
+| JSON tool calls (earlier block) | 57.7 | 57.4 | 57.5 |
+| Code generation (earlier block) | 38.6-44.7 | — | — |
+
+Scope: one 1.3K-token edit prompt where the output copies the source. This does
+not yet show a general coding gain. Code review loses because long drafts get
+rejected.
+
+**Full-context token index (`ds4_tokidx`), commit 0ef2196:**
+
+| Tokens | Index MiB | Build ms | Lookup avg us | Lookup p99 us |
+| --- | ---: | ---: | ---: | ---: |
+| 8,192 | 0.13 | 0.02 | 0.12 | 1 |
+| 32,768 | 0.50 | 0.10 | 0.18 | 1 |
+| 131,072 | 2.00 | 0.55 | 0.44 | 4 |
+| 262,144 | 4.00 | 0.72 | 0.40 | 4 |
+| 524,288 | 8.00 | 4.21 | 0.63 | 5 |
+| 1,048,576 | 16.00 | 7.52 | 1.38 | 11 |
+
+The legacy scan covers the last 131,072 tokens only. The index covers the whole
+session at 16 MiB for 1M tokens. Index memory is 8 bytes per token plus a hash
+table. Candidate quality on captured greedy output: on the 1,307-token edit
+prompt the index and legacy scan draft nearly identically (98-100% acceptance);
+the prompt is short, so the index's gain is long-context only.
+
+Raw data: `docs/data/century/` (12 files). Method: `docs/PROJECT_CENTURY_BENCHMARKS.md`,
+`docs/PROJECT_CENTURY_JOURNEY.md`, `docs/PROJECT_CENTURY_ARCHITECTURE.md`.
+
+### GSQ-RCO Coder on M5 Max
+
+These numbers are for the ISTA-DASLab GSQ-RCO Coder (DeepSeek V4.1 Flash 1017),
+fully resident on an M5 Max with 128 GiB. Each run is a fresh greedy `--nothink`
+process, and each figure is the median of up to three runs, in tokens per second.
+"Before" is the previously deployed engine (392b0be); "now" is 291819a.
+
+| Workload | Prompt tokens | Prefill now | Plain decode before | Plain decode now | DSpark decode now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Code edit | 1,307 | 465 | 32.8 | 42.9 | **70.0** |
+| JSON tool calls | 88 | 128 | 33.8 | 44.2 | **56.8** |
+| Code generation | 69 | 119 | 34.1 | 44.0 | **47.0** |
+| Code review | 2,939 | 470 | 32.8 | 42.6 | **44.6** |
+| Retrieval, 30K (5/5) | 29,553 | 798 | 32.4 | 42.5 | **49.6** |
+| Retrieval, 128K (5/5) | 131,770 | 839 | 32.0 | 41.5 | **55.2** |
+| Retrieval, 1M (5/5) | 1,030,254 | 655 | 28.9 | 38.1 | **46.5** |
+
+DSpark uses the `DeepSeek-V4.1-Flash-1017-DSpark-MXFP4` drafter with hybrid
+prompt-lookup drafting. The deployed server runs DSpark at a 1M context, with
+92 GiB planned. `--quality` output is unchanged.
+Full table, method and raw data: `docs/GSQ_RCO_BENCHMARKS.md`.
+
+### Century / GSQ-RCO branch state
+
+Everything that matters is committed and pushed on
+`feature/deepseek-gsq-rco-coder` (`c144900..6add689`: 18 commits, 45 files).
+The worktree is `.worktrees/gsq-rco-coder`. A few working files exist only in
+`/tmp/century`, which macOS can clear on reboot:
+
+- `tl_agg.py` and `tl_agg2.py` (committed to `speed-bench/` in `f0c0aec`).
+- `tl_8.txt`, `tl_9.txt`, `tl_16.txt` (raw timelines, ~26 MB, not committed).
+- `ids/`, `w64/`, `first_session/`, `final_wide/`, `draft_bench/` (run logs,
+  results already in `docs/data/century/`).
+- Scratch outputs, mutation-test copies and `moe.metal.bak`.
+
+Two things to know:
+
+- **A commit I didn't make:** `6a8a622` ("docs: 1M plain decode before/after")
+  came from the earlier 1M baseline job. It accounts for the changes to
+  `docs/GSQ_RCO_BENCHMARKS.md`, `docs/GSQ_RCO_CONTEXT.md`, the `gsq_rco_bench_final`
+  JSON, and the 1M row in the README's Coder table.
+- **Untracked leftovers:** the `speed-bench/apple10/gemv_ceiling` and similar
+  binaries in the worktree predate this session.
 
 ## Everyday use
 
