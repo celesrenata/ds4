@@ -46430,7 +46430,12 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
         /* One session's consecutive rows publish, index and attend as a batch
          * on Metal; the CUDA row batches keep the per-row decode kernels. */
 #ifdef __APPLE__
-        const bool batch_attention = prefill_only;
+        /* DS4_V41_VERIFY_BATCH_ATTN=1: verify blocks attend as one batch (the prefill kernels).
+         * Faster below about 1K positions (JSON prompt 47.4 -> 51.9 tok/s), slower from a few K
+         * (review prompt -7%; 30K context verify 95 -> 128 ms per cycle), so off by default. */
+        static int verify_batch_attn = -1;
+        if (verify_batch_attn < 0) verify_batch_attn = getenv("DS4_V41_VERIFY_BATCH_ATTN") != NULL;
+        const bool batch_attention = prefill_only || (verify_batch_attn && g->tp_world == 1);
 #else
         const bool batch_attention = false;
 #endif
@@ -46456,7 +46461,7 @@ static DS4_MAYBE_UNUSED bool ds41_graph_step_batch(ds41_gpu_graph *const *graphs
 #endif
         /* Coder (Q5_K output projections): rows attended one by one still
          * share one weight pass per group; --quality keeps per-row output. */
-        const bool coder_rows_output = !batch_attention && !rows_output && g->tp_world == 1 &&
+        const bool coder_rows_output = (!batch_attention || !prefill_only) && !rows_output && g->tp_world == 1 &&
             l->attn_output_a->type != DS4_TENSOR_Q8_0 && !ds4_gpu_quality_enabled() &&
             !getenv("DS4_METAL_DISABLE_V41_CODER_ROW_BATCH");
         for (int i = 0; ok && !batch_output && i < count; i++) {
