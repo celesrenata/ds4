@@ -267,6 +267,25 @@ The deployed server runs DSpark at a 1M context, with 92 GiB planned.
 `--quality` output is unchanged.
 Full table, method and raw data: [GSQ-RCO Coder benchmarks](docs/GSQ_RCO_BENCHMARKS.md).
 
+### Project Century: wide speculative verification (development branch, not deployed)
+Project Century lifts the 8-row limit on DSpark verification so prompt-lookup drafts of copied code can run up to 63 tokens per cycle.
+Build it with `make CFLAGS="-O3 -ffast-math -mcpu=native -std=c99 -DDS4_VERIFY_WIDTH=64"`; the default build keeps 8 rows.
+The new kernels run only inside a verify step, so prefill, plain decode and `--quality` are unchanged.
+
+| DSpark workload | Draft cap 7 (deployed setting) | Draft cap 63 | Output |
+|---|---|---|---|
+| Code edit (1,307-token prompt) | 71.5 / 67.7 | **106.1 / 97.1** | identical |
+| JSON tool calls | 56.1 / 52.1 | 56.0 / 51.9 | identical |
+| Code generation | 48.0 / 42.4 | 48.1 / 41.9 | identical |
+| Code review (2,939 tokens) | 41.8 / 41.4 | 40.2 / 38.6 | differs at a near tie |
+| 30K, 128K, 1M retrieval | not yet rerun | not yet rerun | |
+
+Both columns are the Century build (`-DDS4_VERIFY_WIDTH=64`); only the prompt-lookup draft cap differs (`DS4_DSPARK_PLD_MAX`).
+Each pair is the mean of three alternating runs in two blocks on the same day; the second block ran under desktop load.
+The first block's build also used the new kernels for short prefill tails, which changed the JSON and generation outputs; the second block is the committed build.
+The code-edit gain comes from one prompt whose output copies its source; prompts with no copied spans gain nothing.
+Method, kernels and raw data: [Project Century benchmarks](docs/PROJECT_CENTURY_BENCHMARKS.md).
+
 ## Detailed Guides
 
 - [Models and vision](docs/MODELS.md): Flash, PRO, GLM, Qwen, and matching encoders.
