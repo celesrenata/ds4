@@ -50,7 +50,18 @@ At a 1M context this plans about 92 GB of memory. Run only one ds4 process at a 
 
 ## Project Century
 
-Project Century is an experimental build that checks up to 64 guessed tokens at once instead of 8. On code edits that copy text from the prompt it is about 50% faster. Other workloads are unchanged, and code review is slightly slower. It is not deployed and not yet tested as the server. See [Project Century](docs/PROJECT_CENTURY.md).
+Project Century is an experimental build that checks up to 64 guessed tokens at once instead of 8. It is not deployed and not yet tested as the server.
+
+Code edit, DSpark, tokens per second:
+
+| | tok/s |
+|---|---|
+| Deployed build (same session) | 62.1 |
+| Century (same session) | **95.1** |
+| Century, best real run | **109.9** |
+| Century, every guess right (ceiling) | 135.6 |
+
+The ceiling comes from replaying saved output, so every guess is right; real use cannot reach it. Other workloads are unchanged, and code review is about 8% slower. See [Project Century](docs/PROJECT_CENTURY.md).
 
 ## Documentation
 
