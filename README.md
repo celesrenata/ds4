@@ -10,14 +10,19 @@ The model loads from its original quantized files without conversion or requanti
 
 ## Speed
 
-| | tok/s |
-|---|---|
-| Plain decoding | about 43 |
-| DSpark, general coding | 45-57 |
-| DSpark, code edits | about 70 |
-| Century build, code edits | about 95-106 |
+Decode speed in tokens per second, deployed engine `291819a`:
 
-Prompt processing runs at about 470 tok/s on a 3K-token prompt and 650-840 tok/s on long ones. Retrieval works at 1M tokens. Details: [benchmarks](docs/GSQ_RCO_BENCHMARKS.md).
+| Workload | Plain | DSpark |
+|---|---|---|
+| Code edit | 42.9 | **70.0** |
+| JSON tool calls | 44.2 | **56.8** |
+| Code generation | 44.0 | **47.0** |
+| Code review | 42.6 | **44.6** |
+| 30K-token context | 42.5 | **49.6** |
+| 128K-token context | 41.5 | **55.2** |
+| 1M-token context | 38.1 | **46.5** |
+
+Prompt processing runs at about 470 tok/s on a 3K-token prompt and 650-840 tok/s on long ones. Details: [benchmarks](docs/GSQ_RCO_BENCHMARKS.md).
 
 ## Set up
 
