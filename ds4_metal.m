@@ -23853,9 +23853,10 @@ int ds4_gpu_dsv41_projection_rows(ds4_gpu_tensor *out,
                                  uint32_t outputs, uint32_t rows,
                                  const ds4_gpu_tensor *in) {
     if (!width || !outputs || !rows || rows > 8192u || !model_map) return 0;
-    /* prefill-sized blocks may take the tiled F16 kernels outside --quality (experiment) */
+    /* prefill-sized blocks (256+ rows) take the tiled F16 kernels outside --quality;
+     * DS4_METAL_DISABLE_F16_PROJ_TILED=1 keeps the exact per-row kernel */
     static int tiled = -1;
-    if (tiled < 0) tiled = getenv("DS4_METAL_F16_PROJ_TILED") != NULL;
+    if (tiled < 0) tiled = getenv("DS4_METAL_DISABLE_F16_PROJ_TILED") == NULL;
     const bool exact = !(tiled && rows >= 256u && !g_quality_mode);
     return ds4_gpu_matmul_f16_tensor_impl(out, model_map, model_size,
         weight_offset, width, outputs, in, rows, exact, 0);
