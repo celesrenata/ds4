@@ -1713,3 +1713,57 @@ static inline void ds4_flash_attn_vec_packed8_reduce_f16_512(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
+
+/* DS4 MQA decode attention (one shared KV head, dk = dv = 512, K == V rows, f16 KV, no mask):
+ * the vec kernel's split-K partials, but one threadgroup applies each KV row to 8 heads
+ * (8 simdgroups) instead of each head re-reading it. Grid (32 splits, n_head / 8). Writes the
+ * layout kernel_flash_attn_ext_vec_reduce consumes: unnormalized float4 partials at
+ * [head][i][split] and (S, M) per [head][split]; the sink joins split 0. */
+kernel void kernel_ds4_mqa_decode_f16_512(
+        constant ds4_metal_args_flash_attn_ext_vec & args,
+        device const char * q,
+        device const char * kv,
+        device const char * sinks,
+        device       char * htmp,
+        uint2  tgpig [[threadgroup_position_in_grid]],
+        ushort tiisg [[thread_index_in_simdgroup]],
+        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+    constexpr int NWG = 32, DV4 = 128, HG = 8;
+    const int split = (int)tgpig.x;
+    const int head = (int)tgpig.y * HG + (int)sgitg;
+    const int n_keys = args.ne11;
+    const int chunk = (n_keys + NWG - 1) / NWG;
+    const int k0 = split * chunk, k1 = min(n_keys, k0 + chunk);
+    device const float4 *q4 = (device const float4 *)(q + (uint64_t)head * args.nb02);
+    float4 qv[4];
+    for (short j = 0; j < 4; ++j) qv[j] = q4[tiisg + 32 * j];
+    float4 o[4] = {0.f, 0.f, 0.f, 0.f};
+    float S = 0.f, M = -FLT_MAX / 2;
+    for (int k = k0; k < k1; ++k) {
+        device const half4 *r4 = (device const half4 *)(kv + (uint64_t)k * args.nb11);
+        float4 v[4];
+        float d = 0.f;
+        for (short j = 0; j < 4; ++j) { v[j] = float4(r4[tiisg + 32 * j]); d += dot(qv[j], v[j]); }
+        const float s = simd_sum(d) * args.scale;
+        const float m = max(M, s);
+        const float a = exp(M - m), p = exp(s - m);
+        S = S * a + p;
+        for (short j = 0; j < 4; ++j) o[j] = o[j] * a + p * v[j];
+        M = m;
+    }
+    if (split == 0) {
+        const float s = ((device const float *)sinks)[head];
+        const float m = max(M, s);
+        const float a = exp(M - m);
+        S = S * a + exp(s - m);
+        for (short j = 0; j < 4; ++j) o[j] *= a;
+        M = m;
+    }
+    device float4 *h4 = (device float4 *)htmp + (uint64_t)head * DV4 * NWG;
+    for (short j = 0; j < 4; ++j) h4[(tiisg + 32 * j) * NWG + split] = o[j];
+    if (tiisg == 0) {
+        device float *ss = (device float *)htmp + (uint64_t)args.ne02 * DV4 * 4 * NWG;
+        ss[(uint64_t)head * (2 * NWG) + 2 * split + 0] = S;
+        ss[(uint64_t)head * (2 * NWG) + 2 * split + 1] = M;
+    }
+}
