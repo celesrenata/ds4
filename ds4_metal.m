@@ -10455,6 +10455,8 @@ int ds4_gpu_tensor_read(const ds4_gpu_tensor *tensor, uint64_t offset, void *dat
 int ds4_gpu_tensor_copy(ds4_gpu_tensor *dst, uint64_t dst_offset,
                           const ds4_gpu_tensor *src, uint64_t src_offset,
                           uint64_t bytes) {
+
+
     if (!dst || !src) return 0;
     if (!g_initialized && !ds4_gpu_init()) return 0;
     DS4MetalTensor *d = ds4_gpu_tensor_obj(dst);
@@ -23851,8 +23853,12 @@ int ds4_gpu_dsv41_projection_rows(ds4_gpu_tensor *out,
                                  uint32_t outputs, uint32_t rows,
                                  const ds4_gpu_tensor *in) {
     if (!width || !outputs || !rows || rows > 8192u || !model_map) return 0;
+    /* prefill-sized blocks may take the tiled F16 kernels outside --quality (experiment) */
+    static int tiled = -1;
+    if (tiled < 0) tiled = getenv("DS4_METAL_F16_PROJ_TILED") != NULL;
+    const bool exact = !(tiled && rows >= 256u && !g_quality_mode);
     return ds4_gpu_matmul_f16_tensor_impl(out, model_map, model_size,
-        weight_offset, width, outputs, in, rows, true, 0);
+        weight_offset, width, outputs, in, rows, exact, 0);
 }
 
 int ds4_gpu_matmul_f16_pair_tensor(
