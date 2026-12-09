@@ -62,9 +62,9 @@ make clean
 make DS4_ENABLE_GLM=1
 ```
 
-The fork's `docs/GLM_DISABLED.md` explains exactly what is switched off
-(model dispatch, GLM config validators, GLM-only test targets) and how to
-restore it.
+The fork's [`docs/GLM_DISABLED.md`](docs/GLM_DISABLED.md) explains exactly what
+is switched off (model dispatch, GLM config validators, GLM-only test targets)
+and how to restore it.
 
 ## Model focus
 
@@ -376,8 +376,9 @@ table. Candidate quality on captured greedy output: on the 1,307-token edit
 prompt the index and legacy scan draft nearly identically (98-100% acceptance);
 the prompt is short, so the index's gain is long-context only.
 
-Raw data: `docs/data/century/` (12 files). Method: `docs/PROJECT_CENTURY_BENCHMARKS.md`,
-`docs/PROJECT_CENTURY_JOURNEY.md`, `docs/PROJECT_CENTURY_ARCHITECTURE.md`.
+Raw data is described in this README and the local benchmark artifacts under
+`speed-bench/`; the Century material below is a historical development note,
+not a separately maintained release guide.
 
 ### GSQ-RCO Coder on M5 Max
 
@@ -399,7 +400,8 @@ process, and each figure is the median of up to three runs, in tokens per second
 DSpark uses the `DeepSeek-V4.1-Flash-1017-DSpark-MXFP4` drafter with hybrid
 prompt-lookup drafting. The deployed server runs DSpark at a 1M context, with
 92 GiB planned. `--quality` output is unchanged.
-Full table, method and raw data: `docs/GSQ_RCO_BENCHMARKS.md`.
+The GSQ-RCO results below are historical experiment notes; no separate
+benchmark guide is currently shipped in this checkout.
 
 ### Century / GSQ-RCO branch state
 
@@ -418,7 +420,7 @@ Two things to know:
 
 - **A commit I didn't make:** `6a8a622` ("docs: 1M plain decode before/after")
   came from the earlier 1M baseline job. It accounts for the changes to
-  `docs/GSQ_RCO_BENCHMARKS.md`, `docs/GSQ_RCO_CONTEXT.md`, the `gsq_rco_bench_final`
+  the `gsq_rco_bench_final`
   JSON, and the 1M row in the README's Coder table.
 - **Untracked leftovers:** the `speed-bench/apple10/gemv_ceiling` and similar
   binaries in the worktree predate this session.
@@ -443,16 +445,22 @@ The server listens at `http://127.0.0.1:8000` by default. See
 
 ## Detailed guides
 
-The fork keeps the upstream guides, with fork-specific additions:
+The repository ships the following maintained guides:
 
-- `docs/GLM_DISABLED.md` — what is switched off and how to re-enable GLM.
 - `docs/SSD_STREAMING.md` — hotlist seeding, packed expert reads, CUDA
   expert-read policy, M5 Max streaming numbers.
+- `docs/V41_1017_JOURNEY.md` — the DeepSeek V4.1 Flash (1017) story end to end:
+  upstream sync, the 107.52 GiB cap, the Q2 chase, and the qwen3 ideas report.
+  Greedy-verified, with the open decisions. This is a historical engineering
+  record, not a promise that every experiment is in the default build.
 - `docs/SERVER.md` — live KV rewind, image auto-reduction, 256-image limit.
 - `docs/DISTRIBUTED.md` — two-Mac TP/RDMA and pipeline parallelism.
 - `docs/PERFORMANCE.md` — upstream baselines and benchmark commands.
+- `docs/DGX_SPARK.md`, `docs/CUDA_MULTI_GPU.md` — CUDA and distributed hardware.
 - `docs/METAL.md`, `docs/MODELS.md`, `docs/QWEN38_FLASH_NEXT.md`,
   `docs/SPECULATIVE_DECODING.md`, `docs/TESTING.md`, `docs/CLIENTS.md`.
+- `docs/ARCHITECTURE.md` and `docs/API.md` — code boundaries and the native
+  engine interface.
 
 ## Acknowledgements
 

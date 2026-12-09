@@ -32,8 +32,10 @@ For Vision Experimental, substitute its matching main model and support file.
 Do not mix the two checkpoints. DSpark is not supported for PRO.
 The same flags work in `ds4-agent` and non-batched `ds4-server` requests.
 
-The support file adds about 5.6 GiB of weights plus runtime state. The main
-model must be resident; external DSpark is not supported with SSD streaming.
+The support file adds about 5.6 GiB of weights plus runtime state. For Flash
+0731, the main model must be resident; external DSpark is not supported with
+SSD streaming. V4.1 has a separate streaming-compatible DSpark path; follow
+the V4.1 instructions below rather than applying this 0731 restriction.
 DSpark replaces the legacy one-stage MTP drafter for that run; the two are
 not stacked.
 

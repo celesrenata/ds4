@@ -1,6 +1,6 @@
 # Testing and Development
 
-[README](../README.md)
+[README](../README.md) | [Architecture](ARCHITECTURE.md) | [Native API](API.md)
 
 Read [CONTRIBUTING.md](../CONTRIBUTING.md) before proposing an inference change.
 The [release QA guide](../QA_BEFORE_RELEASES.md) defines the hardware matrix,
@@ -30,10 +30,63 @@ make tests/test_session_state_gpu tests/test_glm53_kda tests/test_mxfp4_metal
 that it fits before running it; do not accidentally load a large model on a
 single device during multi-GPU QA. ROCm has `make test-rocm`.
 
+For the complete target list, use `make help`. The main build variants are:
+
+```sh
+make                 # native Metal build on macOS
+make cpu             # CPU/reference build
+make cuda-generic    # generic CUDA build
+make cuda-spark      # DGX Spark-oriented CUDA build
+make rocm            # ROCm build where supported
+```
+
+The command-line tools expose their own authoritative option groups. Use
+`./ds4 --help`, `./ds4-server --help`, `./ds4-agent --help`, or
+`./ds4-bench --help` after building instead of relying on an abbreviated copy
+of the options in this guide.
+
 Official-vector tests must use continuations from the same checkpoint as the
 GGUF. Flash 0731 and Vision Experimental are not interchangeable fixtures.
 See [test vectors](../tests/test-vectors/README.md) and
 [quality scoring](../gguf-tools/quality-testing/README.md).
+
+## Python and integration tests
+
+These tests are optional and normally require a built binary, a matching model,
+or a running server. Run them from the repository root:
+
+| Area | Command | Requirements |
+| --- | --- | --- |
+| Download/conversion | `python3 tests/test_model_download.py` | network or cached fixtures |
+| DeepSeek conversion | `python3 tests/test_deepseek41_conversion.py` | conversion fixtures |
+| Vision conversion/reference | `python3 tests/test_deepseek41_vision_conversion.py`; `python3 tests/test_qwen4_vision_ref.py` | matching vision checkpoint/encoder |
+| Qwen replay | `python3 tests/test_qwen4_checkpoint_replay.py` | Qwen checkpoint and reference data |
+| Server/API | `python3 tests/test_server_batching.py`; `python3 tests/test_web_recovery.py` | `./ds4-server` and an available port |
+| Vision server state | `python3 tests/test_server_vision_cache.py`; `python3 tests/test_server_vision_live_state.py` | server plus vision model/fixtures |
+| Model rendering | `python3 tests/test_glm_reference_render.py` | matching GLM reference fixtures |
+
+Some test scripts discover optional dependencies themselves. Record skipped
+checks and fixture paths; absence of a large checkpoint is not evidence that a
+model-backed test passed.
+
+## Model and speculative-test variables
+
+The Makefile defaults are `DS4_TEST_MODEL=ds4flash.gguf`,
+`DS4_TEST_MTP=gguf/DeepSeek-V4-Flash-MTP-Q4K-Q8_0-F32.gguf`,
+`DS4_DSPARK_MODEL=ds4flash.gguf`, and
+`DS4_DSPARK_SUPPORT=gguf/DeepSeek-V4-Flash-DSpark-support-0731.gguf`.
+Override them explicitly when testing another checkpoint:
+
+```sh
+DS4_TEST_MODEL=/models/flash.gguf make test
+DS4_DSPARK_MODEL=/models/flash.gguf \
+DS4_DSPARK_SUPPORT=/models/dspark.gguf make dspark-verify-depth
+```
+
+Do not use a large model-backed target on a single GPU merely because it builds;
+check memory and topology first. DSpark, MTP, CUDA, ROCm, Qwen, and GLM targets
+are optional backend-specific checks. `make help` is the current list of
+available targets.
 
 ## Investigating output
 
