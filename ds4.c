@@ -6786,9 +6786,12 @@ static void weights_validate_layout(
 
     if (require_token_embd && !w->token_embd) ds4_die("required token embedding tensor is missing");
     if (w->token_embd) {
-        /* V4.1 Metal also embeds through a Q6_K get-rows (Unsloth dense). */
-        if (g_ds4_gsq_rco_coder && w->token_embd->type == DS4_TENSOR_Q5_K)
-            tensor_expect_layout(w->token_embd, DS4_TENSOR_Q5_K, 2, DS4_N_EMBD, DS4_N_VOCAB, 0);
+        /* V4.1 Metal also embeds through a Q6_K get-rows (Unsloth dense).
+         * The 1214 GSQ-RCO Coder quantizes the token embedding Q8_0 (1017
+         * used Q5_K); the Q8_0 embedding kernels (Metal + CPU) handle it. */
+        if (g_ds4_gsq_rco_coder &&
+            (w->token_embd->type == DS4_TENSOR_Q5_K || w->token_embd->type == DS4_TENSOR_Q8_0))
+            tensor_expect_layout(w->token_embd, w->token_embd->type, 2, DS4_N_EMBD, DS4_N_VOCAB, 0);
         else
         tensor_expect_layout(w->token_embd,
             DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41 &&
