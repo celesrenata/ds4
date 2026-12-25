@@ -38,11 +38,14 @@ for name, d, t, rel in inf:
         continue
     f, off = loc(a); assert loc(a + b - 1)[0] == f
     if name.endswith('engram_embd.weight'):
-        # Rows from the inventory's own Engram table dims (row1 = blk.1, row2 = blk.14).
+        # blk.1 occupies the first rows[0] rows of the shared table; blk.14
+        # starts right after them.  rows[0] is the engine's fixed blk.1 row
+        # count (ds4.c engram rows[] = {384006168, 384016682}); the table is
+        # never re-split, so blk.14's data begins at rows[0] * 144.
         src = orig['per_layer_token_embd.weight']
-        row1 = 0 if name.startswith('blk.1.') else src['dims'][1] - 384006168
-        assert src['dims'][0] == 256 and row1 >= 0, name
-        so = src['offset'] + row1 * 144
+        row0 = 384006168
+        assert src['dims'][0] == 256, name
+        so = src['offset'] + (0 if name.startswith('blk.1.') else row0 * 144)
     else:
         src = orig[name.replace('engram_q_norm', 'engram_gate')]; so = src['offset']
     sf = os.path.join(D, J['shards'][src['shard']]['file'])
