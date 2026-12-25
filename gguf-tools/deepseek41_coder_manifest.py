@@ -358,6 +358,15 @@ def main():
             else:
                 if name.endswith("ffn_gate_inp.weight") and dims[1] != n_expert: fail(f"{name} router width")
                 if "_exps." in name and dims[2] != n_expert: fail(f"{name} expert count")
+                # The 1214 GSQ-RCO build stores attn_output_a as 3D
+                # [4096, 1024, 8] (output-grouped); the engine and the 1017
+                # Coder both use the flat 2D [4096, 8192] layout.  Flatten so
+                # the manifest matches the engine's expected shape; the
+                # grouped kernel reads abs_offset + group * 1024 * row_bytes,
+                # which is identical for both layouts.
+                if name.endswith("attn_output_a.weight") and len(dims) == 3:
+                    if dims != [4096, 1024, 8]: fail(f"{name} unexpected grouped shape {dims}")
+                    dims = [dims[0], dims[1] * dims[2]]
                 n = 1
                 for dd in dims:
                     n *= dd
@@ -376,7 +385,17 @@ def main():
                     fail(f"BF16 tensor {name} has no exact conversion rule")
                 else:
                     entries.append((name, dims, ty, pi, off))
-    if len(names) != coder["split.tensors.count"]: fail("tensor count mismatch")
+    # The Engram table (per_layer_token_embd.weight) is a single source tensor
+    # split into the blk.1/blk.14 entries.  The 1017 Coder folded the Engram in
+    # as shard 6, so split.tensors.count (1043) already includes it; the 1214
+    # GSQ-RCO build ships the Engram as a separate file and counts only the
+    # 1042 backbone tensors.  Add the Engram tensor to the expectation when it
+    # is a genuinely separate piece.
+    expected = coder["split.tensors.count"]
+    if "per_layer_token_embd.weight" in names and \
+            not any(os.path.realpath(p) == engram_path for p in shard_paths):
+        expected += 1
+    if len(names) != expected: fail(f"tensor count {len(names)} != {expected}")
     if dspark_src:
         # DSpark drafters borrow an F16 token embedding. The target keeps its
         # own Q5_K table; this copy is read only by the drafter. Source: the
