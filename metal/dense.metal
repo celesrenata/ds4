@@ -4054,7 +4054,12 @@ kernel void kernel_ds4_q5_K_coop_wide(
     }
     auto tD = tensor((device float *)dst, dextents<int32_t, 2>(M, N), array<int, 2>({1, M}));
     for (int t = 0; t < tiles && t < TT; ++t) {
-        auto &cT = t == 0 ? c0 : t == 1 ? c1 : t == 2 ? c2 : c3;
+        /* The Metal compiler rejects binding a reference to a ternary of
+         * cooperative-tensor objects ("reference type must have explicit
+         * address space qualifier"). Select the tile by value into a typed
+         * local instead; the cooperative tensors are cheap value types that
+         * wrap device storage (they do not move data on copy). */
+        auto cT = t == 0 ? c0 : t == 1 ? c1 : t == 2 ? c2 : c3;
         if (KS > 1) {
             threadgroup_barrier(mem_flags::mem_threadgroup);
             auto tP = tensor(red + (int)sgitg * NR * NT, dextents<int32_t, 2>(NR, NT), array<int, 2>({1, NR}));
