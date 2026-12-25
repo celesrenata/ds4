@@ -3053,6 +3053,14 @@ static double g_ds41_bt_moe[4]; /* DS4_V41_BATCH_TIMING: router, shared, routed 
 static uint32_t ds41_coder_f32(const ds4_tensor *t) {
     return g_ds4_gsq_rco_coder && t && t->type == DS4_TENSOR_F32 ? DS4_TENSOR_F32 : DS4_TENSOR_F16;
 }
+/* The Coder's exact BF16->F16 widening of the indexer q projection: the
+ * generic V4.1 path insists on F16, the Coder keeps the widened F16 (or the
+ * source F32 when the widening was not exact). */
+static uint32_t ds41_coder_index_q_b(const ds4_tensor *t) {
+    return g_ds4_gsq_rco_coder && t &&
+           (t->type == DS4_TENSOR_F16 || t->type == DS4_TENSOR_F32)
+               ? t->type : DS4_TENSOR_F16;
+}
 
 static uint64_t scalar_value_size(uint32_t type) {
     switch (type) {
@@ -6845,7 +6853,7 @@ static void weights_validate_layout(
                                      DS4_N_INDEXER_HEAD_DIM, 0, 0);
             }
             if (ds41_index_source(il)) {
-                tensor_expect_layout(l->indexer_attn_q_b, DS4_TENSOR_F16, 2,
+                tensor_expect_layout(l->indexer_attn_q_b, ds41_coder_index_q_b(l->indexer_attn_q_b), 2,
                                      DS4_N_LORA_Q,
                                      DS4_N_INDEXER_HEAD * DS4_N_INDEXER_HEAD_DIM, 0);
                 tensor_expect_layout(l->indexer_proj, ds41_coder_f32(l->indexer_proj), 2,
@@ -7759,14 +7767,28 @@ static bool ds4_model_is_gsq_rco_coder(const ds4_model *m) {
     ds4_str v = {0};
     return model_get_string(m, "ds4.variant", &v) && ds4_streq(v, "gsq-rco-coder");
 }
+/* The routed-expert count of a GSQ-RCO Coder build, read from its metadata:
+ * the 1017 Coder prunes 384 to 192, the 1214 GSQ-RCO keeps all 384, and a
+ * custom build may choose either. Everything downstream (shape, layout
+ * validation, Metal dispatch) reads DS4_N_EXPERT, which follows this. */
+static uint32_t ds41_coder_expert_count(const ds4_model *m) {
+    const uint32_t n = required_u32(m, "deepseek41.n_routed_experts");
+    if (n == 0 || n > DS4_MAX_EXPERT) {
+        fprintf(stderr, "ds4: GSQ-RCO Coder expert count %u out of range (1..%d)\n",
+                n, DS4_MAX_EXPERT);
+        exit(1);
+    }
+    return n;
+}
 static void config_validate_deepseek41_model(const ds4_model *m) {
     g_ds4_shape = DS4_SHAPE_FLASH41;
     const bool coder = ds4_model_is_gsq_rco_coder(m);
     g_ds4_gsq_rco_coder = coder;
     if (coder) {
-        /* ISTA GSQ-RCO Coder: 192 of 384 routed experts kept, router compacted. */
-        g_ds4_shape.name = "DeepSeek V4.1 Flash 1017 GSQ-RCO Coder";
-        g_ds4_shape.n_expert = 192;
+        /* ISTA GSQ-RCO Coder: the router is compacted to the build's routed
+         * expert count (1017 Coder: 192 of 384; 1214 GSQ-RCO: all 384). */
+        g_ds4_shape.name = "DeepSeek V4.1 Flash GSQ-RCO Coder";
+        g_ds4_shape.n_expert = ds41_coder_expert_count(m);
     }
     memset(g_ds4_compress_ratios, 0, sizeof(g_ds4_compress_ratios));
     for (uint32_t il = 0; il < DS4_N_LAYER; il++)
@@ -26660,15 +26682,22 @@ static bool metal_graph_encode_decode_layer_phase(
              * and verification as soon as selection is needed. */
             if (ok && g->layer_n_index_comp[il] > DS4_N_INDEXER_TOP_K) {
                 const uint64_t indexer_q_dim = (uint64_t)DS4_N_INDEXER_HEAD * DS4_N_INDEXER_HEAD_DIM;
+                /* The Coder widens the indexer q/projection exactly (F16 or
+                 * F32); the generic V4.1 path insists on F16/Q8_0 and F16. */
+                const bool coder = g_ds4_gsq_rco_coder;
                 if (!layer->indexer_attn_q_b ||
-                    !tensor_type_is_f16_or_q8_0(layer->indexer_attn_q_b->type) ||
+                    (coder ? (layer->indexer_attn_q_b->type != DS4_TENSOR_F16 &&
+                              layer->indexer_attn_q_b->type != DS4_TENSOR_F32)
+                           : !tensor_type_is_f16_or_q8_0(layer->indexer_attn_q_b->type)) ||
                     layer->indexer_attn_q_b->dim[0] != q_rank ||
                     layer->indexer_attn_q_b->dim[1] != indexer_q_dim) {
                     fprintf(stderr, "ds4: Metal graph indexer q projection expects F16 or Q8_0 weights\n");
                     ok = false;
                 }
                 if (ok && (!layer->indexer_proj ||
-                           layer->indexer_proj->type != DS4_TENSOR_F16 ||
+                           (coder ? layer->indexer_proj->type != DS4_TENSOR_F16 &&
+                                    layer->indexer_proj->type != DS4_TENSOR_F32
+                                  : layer->indexer_proj->type != DS4_TENSOR_F16) ||
                            layer->indexer_proj->dim[0] != DS4_N_EMBD ||
                            layer->indexer_proj->dim[1] != DS4_N_INDEXER_HEAD)) {
                     fprintf(stderr, "ds4: Metal graph indexer weight projection expects F16 weights\n");
@@ -77931,18 +77960,26 @@ bool ds4_engine_glm_layer_payload_bytes(ds4_engine *e,
 #endif
 }
 
-/* Persisted in KV-cache headers: the GSQ-RCO Coder gets its own id so its
- * caches never restore into the 384-expert V4.1 checkpoints or vice versa. */
-enum { DS4_MODEL_ID_FLASH41_GSQ_RCO_CODER = 7 };
+/* Persisted in KV-cache headers: the GSQ-RCO Coder gets its own ids so its
+ * caches never restore into the 384-expert V4.1 checkpoints or vice versa.
+ * The 1017 Coder prunes the router to 192 experts; the 1214 GSQ-RCO (and any
+ * custom build keeping all 384) is a different cache family. */
+enum { DS4_MODEL_ID_FLASH41_GSQ_RCO_CODER = 7,
+       DS4_MODEL_ID_FLASH41_GSQ_RCO_FULL = 8 };
 int ds4_engine_model_id(ds4_engine *e) {
     (void)e;
     if (DS4_MODEL_VARIANT == DS4_VARIANT_FLASH41 && g_ds4_gsq_rco_coder)
-        return DS4_MODEL_ID_FLASH41_GSQ_RCO_CODER;
+        return DS4_N_EXPERT == 192 ? DS4_MODEL_ID_FLASH41_GSQ_RCO_CODER
+                                   : DS4_MODEL_ID_FLASH41_GSQ_RCO_FULL;
     return (int)DS4_MODEL_VARIANT;
 }
 bool ds4_engine_is_gsq_rco_coder(ds4_engine *e) {
     (void)e;
     return DS4_MODEL_VARIANT == DS4_VARIANT_FLASH41 && g_ds4_gsq_rco_coder;
+}
+const char *ds4_engine_gsq_rco_coder_variant(ds4_engine *e) {
+    (void)e;
+    return DS4_N_EXPERT == 192 ? "1017" : "1214";
 }
 
 bool ds4_engine_is_glm53(ds4_engine *e) {

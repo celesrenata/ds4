@@ -38,7 +38,11 @@ for name, d, t, rel in inf:
         continue
     f, off = loc(a); assert loc(a + b - 1)[0] == f
     if name.endswith('engram_embd.weight'):
-        src = orig['per_layer_token_embd.weight']; so = src['offset'] + (0 if name.startswith('blk.1.') else 384006168 * 144)
+        # Rows from the inventory's own Engram table dims (row1 = blk.1, row2 = blk.14).
+        src = orig['per_layer_token_embd.weight']
+        row1 = 0 if name.startswith('blk.1.') else src['dims'][1] - 384006168
+        assert src['dims'][0] == 256 and row1 >= 0, name
+        so = src['offset'] + row1 * 144
     else:
         src = orig[name.replace('engram_q_norm', 'engram_gate')]; so = src['offset']
     sf = os.path.join(D, J['shards'][src['shard']]['file'])

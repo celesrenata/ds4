@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
-"""Build a small ds4 composite manifest GGUF for the ISTA GSQ-RCO Coder.
+"""Build a small ds4 composite manifest GGUF for a GSQ-RCO Coder build.
 
 No tensor bytes are copied or changed.  The output is a GGUF header (ds4-native
 DeepSeek V4.1 metadata plus a tensor directory) whose tensor offsets address a
-composite space: the manifest itself at 0, then backbone shards 2..5 mapped at
+composite space: the manifest itself at 0, then the backbone shards mapped at
 page-aligned virtual offsets, then the IQ4_NL Engram file (never mapped; read
 by path).  ds4 maps the pieces with MAP_FIXED into one contiguous region.
 
+Layouts (the 1017 Coder and the 1214 GSQ-RCO differ):
+  * 1017 Coder: 6 shards named "...-0000{1..6}-of-00006.gguf" under IQ2_XXS/,
+    shard 6 is a symlink to the Engram file, split.count == 6, backbone is
+    shards 2..5, router pruned to 192 experts.
+  * 1214 GSQ-RCO (and custom Coder-style builds): 5 shards named
+    "...-0000{1..5}-of-00005.gguf" under the quant directory, split.count == 5,
+    the Engram is a separate top-level file, backbone is shards 2..5, and the
+    router keeps all 384 experts (full, not pruned).  The expert count is read
+    from the Coder metadata, never assumed.
+
 Lossless normalizations, each checked:
-  * metadata keys: copied from a ds4 V4.1 1017 GGUF (same base checkpoint),
-    then every overlapping Coder key is compared against the result;
-  * n_routed_experts = 192 (from the Coder; router/expert shapes checked);
+  * metadata keys: copied from a ds4 V4.1 GGUF of the same base checkpoint
+    (selected with --reference-revision), then every overlapping Coder key is
+    compared against the result;
+  * n_routed_experts = the Coder's expert count (192 pruned or 384 full;
+    router/expert shapes checked);
   * engram.encoding = iq4_nl_row144; per_layer_token_embd is split into the
     two per-layer views blk.{1,14}.engram_embd at their row boundaries;
   * blk.L.engram_gate (== f32(q_norm*k_norm), proven bit-exact) becomes
@@ -21,8 +33,15 @@ Lossless normalizations, each checked:
     no BF16 kernels there), and BF16 -> F16 for indexer.attn_q_b, which is
     verified value-exact before it is written.  Nothing is rounded.
 
-Usage: deepseek41_coder_manifest.py [--dspark-embd-from F16_EMBD_V41.gguf] CODER_DIR REFERENCE_V41.gguf OUT.gguf
-(--dspark-embd-from adds a 1.3 GB F16 drafter embedding; needs LLAMA_CPP_DIR for gguf-py.)
+Usage: deepseek41_coder_manifest.py [--dspark-embd-from F16_EMBD_V41.gguf]
+       [--quant DIR] [--reference-revision REV] [--name NAME] CODER_DIR REFERENCE_V41.gguf OUT.gguf
+  --quant DIR              shard directory (default: IQ2_XXS under CODER_DIR)
+  --reference-revision REV base checkpoint commit the reference GGUF must
+                           come from (default: the 1214 reference revision)
+  --name NAME              general.name written into the manifest (default:
+                           the Coder's own general.name)
+  (--dspark-embd-from adds a 1.3 GB F16 drafter embedding; needs LLAMA_CPP_DIR
+   for gguf-py.)
 """
 import json, os, struct, sys
 import numpy as np
@@ -32,9 +51,22 @@ import deepseek41_inspect_coder as insp  # noqa: E402
 
 PAGE = 16384
 ALIGN = 32
-CODER_REPO = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF"
-CODER_REV = "54229d38d588a66d1c6cff08af7b281b9326c656"
-ENGRAM_FILE = "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"
+# Reference base checkpoints: the manifest cross-checks its metadata against a
+# ds4 V4.1 GGUF built from the same base checkpoint as the Coder.  1017 Coder:
+# the 1017 base commit; 1214 GSQ-RCO: the revision the ds4 1214 reference GGUF
+# itself records (matches the Vision sidecar pair).
+REFERENCE_REVISIONS = {
+    "1bae0e1088993b9b82de08f59de5be5a34e42170": "1017",
+    "8108c1f477ea07125394e8be834696f6f9b13cfe": "1214",
+}
+DEFAULT_REFERENCE_REVISION = "8108c1f477ea07125394e8be834696f6f9b13cfe"
+# Coder source repos per base revision, recorded in the manifest.
+CODER_REPOS = {
+    "1017": ("ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF",
+             "54229d38d588a66d1c6cff08af7b281b9326c656"),
+    "1214": ("ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF",
+             "02631ea947c2548e52b520d72a8fe63d43804bf5"),
+}
 GGUF_U32, GGUF_STRING, GGUF_ARRAY, GGUF_U64 = 4, 8, 9, 10
 IQ4_NL, F32, F16, BF16 = 20, 0, 1, 30
 WIDEN_F32 = ("ffn_gate_inp.weight", "attn_compressor_kv.weight", "attn_compressor_gate.weight",
@@ -97,24 +129,85 @@ def main():
         i = args.index("--dspark-embd-from")
         dspark_src = args[i + 1]
         del args[i:i + 2]
+    quant_dir = None
+    if "--quant" in args:
+        i = args.index("--quant")
+        quant_dir = args[i + 1]
+        del args[i:i + 2]
+    ref_rev = DEFAULT_REFERENCE_REVISION
+    if "--reference-revision" in args:
+        i = args.index("--reference-revision")
+        ref_rev = args[i + 1]
+        del args[i:i + 2]
+    model_name = None
+    if "--name" in args:
+        i = args.index("--name")
+        model_name = args[i + 1]
+        del args[i:i + 2]
     if len(args) != 3:
         sys.exit(__doc__)
     src, ref_path, out_path = args
     src = os.path.abspath(src)
-    shard_paths = [os.path.join(src, "IQ2_XXS", "DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-%05d-of-00006.gguf" % i)
-                   for i in range(1, 6)]
-    engram_path = os.path.join(src, ENGRAM_FILE)
-    for p in shard_paths + [engram_path]:
+    if ref_rev not in REFERENCE_REVISIONS:
+        fail(f"unknown --reference-revision {ref_rev} "
+             f"(known: {', '.join(REFERENCE_REVISIONS)})")
+    coder_repo, coder_rev = CODER_REPOS[REFERENCE_REVISIONS[ref_rev]]
+
+    # Shard layout: the shard directory holds N backbone shards named
+    # ...-0000{1..N}-of-{N:05d}.gguf; the Engram file sits beside it (or is
+    # the 1017 layout's shard N+1, a symlink to the same Engram file).
+    qdir = os.path.abspath(quant_dir) if quant_dir else os.path.join(src, "IQ2_XXS")
+    if not os.path.isdir(qdir):
+        fail(f"missing shard directory {qdir}")
+    shards = sorted(f for f in os.listdir(qdir) if f.endswith(".gguf"))
+    if not shards:
+        fail(f"no shards in {qdir}")
+    # Derive the shard pattern from the first shard: PREFIX-00001-of-0000N.gguf.
+    # Sort by shard number, not name (the 1017 layout's shard N is a symlink to
+    # the Engram file and would otherwise sort first).
+    def shard_no(f):
+        t = f.find("-0000")
+        return int(f[t + 1:t + 6]) if t >= 0 else 0
+    shards.sort(key=shard_no)
+    first = shards[0]
+    tail = first.find("-0000")
+    if tail < 0 or not first.endswith(".gguf"):
+        fail(f"shard name {first!r} does not match PREFIX-00001-of-0000N.gguf")
+    prefix = first[:tail]
+    of_part = first[tail + 1:first.rfind(".gguf")]  # "00001-of-00006"
+    n_shards = int(of_part.split("-of-")[1])
+    shard_paths = [os.path.join(qdir, "%s-%05d-of-%05d.gguf" % (prefix, i, n_shards))
+                   for i in range(1, n_shards + 1)]
+    for p in shard_paths:
         if not os.path.isfile(p): fail(f"missing {p}")
+    # Engram: prefer the sibling file named like the Coder's Engram; fall back
+    # to a shard that is a symlink to an Engram file (1017 layout).
+    engram_path = None
+    for cand in (os.path.join(src, "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf"),
+                 os.path.join(src, "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf")):
+        if os.path.isfile(cand):
+            engram_path = cand
+            break
+    if engram_path is None:
+        # 1017 layout: shard 6 is a symlink to the Engram file.
+        for p in shard_paths:
+            if os.path.islink(p) and "Engram" in os.path.basename(os.path.realpath(p)):
+                engram_path = os.path.realpath(p)
+                break
+    if engram_path is None:
+        fail(f"no Engram GGUF found in {src} (looked for *-Engram-IQ4_NL.gguf)")
+    engram_path = os.path.abspath(engram_path)
+
     coder = {k: v for k, v, _ in raw_kvs(shard_paths[0])}
     ref = raw_kvs(ref_path)
     refd = {k: v for k, v, _ in ref}
     P = "deepseek41."
     if refd.get("general.architecture") != "deepseek41" or \
-            refd.get("general.source.revision") != "1bae0e1088993b9b82de08f59de5be5a34e42170":
-        fail("reference must be a ds4 DeepSeek V4.1 Flash 1017 GGUF")
-    if coder.get("general.architecture") != "deepseek41" or coder.get("split.count") != 6:
-        fail("not the Coder metadata shard")
+            refd.get("general.source.revision") != ref_rev:
+        fail(f"reference must be a ds4 DeepSeek V4.1 GGUF at revision {ref_rev}")
+    if coder.get("general.architecture") != "deepseek41" or coder.get("split.count") != n_shards:
+        fail(f"not the Coder metadata shard (split.count={coder.get('split.count')}, "
+             f"expected {n_shards})")
 
     # Coder llama.cpp-style key -> expected value in ds4 terms.
     n_expert = coder[P + "expert_count"]
@@ -189,15 +282,19 @@ def main():
     for k, v in fexpect.items():
         if abs(refd[k] - v) > 1e-6 * max(1.0, abs(v)): fail(f"{k}: {refd[k]} != {v}")
 
+    if model_name is None:
+        model_name = coder.get("general.name", f"DeepSeek V4.1 Flash {REFERENCE_REVISIONS[ref_rev]} GSQ-RCO Coder")
     cfg = json.loads(refd[P + "config"])
     cfg["text_config"]["n_routed_experts"] = n_expert
-    cfg["ds4_note"] = f"ISTA GSQ-RCO Coder {CODER_REV}: experts pruned to {n_expert}; per-tensor GGUF types kept"
+    pruning = "pruned" if n_expert < 384 else "full"
+    cfg["ds4_note"] = (f"ISTA GSQ-RCO Coder {coder_rev}: {n_expert} routed experts "
+                       f"({pruning}); per-tensor GGUF types kept")
     records = []
     for k, v, raw in ref:
         if k in overrides or k.startswith("ds4.composite."): continue
         records.append(raw)
     records += [
-        kv_str("general.name", "DeepSeek V4.1 Flash 1017 GSQ-RCO Coder"),
+        kv_str("general.name", model_name),
         kv_u32("general.alignment", ALIGN),
         kv_u32(P + "n_routed_experts", n_expert),
         kv_str(P + "engram.encoding", "iq4_nl_row144"),
@@ -206,20 +303,25 @@ def main():
         kv_str(P + "config", json.dumps(cfg, sort_keys=True, separators=(",", ":"))),
         kv_str("general.quantized_by", "ISTA DASLab"),
         kv_str("ds4.variant", "gsq-rco-coder"),
-        kv_str("ds4.source.repo", CODER_REPO),
-        kv_str("ds4.source.revision", CODER_REV),
+        kv_str("ds4.source.repo", coder_repo),
+        kv_str("ds4.source.revision", coder_rev),
     ]
     if "tokenizer.chat_template" in coder:
         records.append(kv_str("tokenizer.chat_template", coder["tokenizer.chat_template"]))
 
-    # Tensor directory from shards 2..5 and the Engram file.
+    # Tensor directory from backbone shards 2..N and the Engram file.  In the
+    # 1017 layout the last shard is a symlink to the Engram file, so skip it
+    # (it would otherwise appear twice).
     pieces, tensors = [], []
-    for idx, p in enumerate(shard_paths[1:] + [engram_path]):
+    backbone = shard_paths[1:]
+    if backbone and os.path.realpath(backbone[-1]) == engram_path:
+        backbone = backbone[:-1]
+    for idx, p in enumerate(backbone + [engram_path]):
         kv, infos, ds, al, size = insp.parse(p)
         if al != ALIGN: fail(f"{p}: alignment {al}")
         floor = ds // PAGE * PAGE
         pieces.append({"path": p, "file_offset": floor, "length": size - floor, "data": ds,
-                       "file_size": size, "mapped": int(idx < 4), "infos": infos})
+                       "file_size": size, "mapped": int(idx < len(backbone)), "infos": infos})
     names = set()
     derived = bytearray()
 
@@ -278,7 +380,7 @@ def main():
     if dspark_src:
         # DSpark drafters borrow an F16 token embedding. The target keeps its
         # own Q5_K table; this copy is read only by the drafter. Source: the
-        # original-precision F16 table of a ds4 1017 GGUF (same base model,
+        # original-precision F16 table of a ds4 V4.1 GGUF (same base model,
         # embedding not pruned), checked against the Coder's own table.
         _, dinf, dds, _, _ = insp.parse(dspark_src)
         dt = [(n, d, t, o) for n, d, t, o in dinf if n == "token_embd.weight"]
@@ -353,7 +455,7 @@ def main():
         f.write(hdr + b"\0" * (data_pos - len(hdr)) + bytes(derived))
     os.replace(tmp, out_path)
     print(json.dumps({"manifest": out_path, "bytes": data_pos + len(derived), "widened": widened, "tensors": len(entries),
-                      "virt_offset": virt, "resident_end": virt[3] + pieces[3]["length"],
+                      "virt_offset": virt, "resident_end": virt[len(backbone) - 1] + pieces[len(backbone) - 1]["length"],
                       "engram_rows": rows}, indent=1))
 
 

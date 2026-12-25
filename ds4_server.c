@@ -1281,7 +1281,12 @@ static server_model_syntax server_model_syntax_for_engine(ds4_engine *engine) {
 }
 
 static const char *server_model_id_from_engine(ds4_engine *engine) {
-    if (ds4_engine_is_gsq_rco_coder(engine)) return "deepseek-v4.1-flash-1017-gsq-rco-coder";
+    if (ds4_engine_is_gsq_rco_coder(engine)) {
+        static char id[80];
+        snprintf(id, sizeof(id), "deepseek-v4.1-flash-%s-gsq-rco-coder",
+                 ds4_engine_gsq_rco_coder_variant(engine));
+        return id;
+    }
     if (ds4_engine_is_deepseek41(engine)) return "deepseek-v4.1-flash";
     if (ds4_engine_is_qwen4(engine)) return "qwen3.8-flash-next";
     if (ds4_engine_is_glm53(engine)) return "glm-5.3-flash";
@@ -1295,6 +1300,7 @@ static bool server_model_alias_known(const char *id) {
            (!strcmp(id, "deepseek-v4-flash") ||
             !strcmp(id, "deepseek-v4.1-flash") ||
             !strcmp(id, "deepseek-v4.1-flash-1017-gsq-rco-coder") ||
+            !strcmp(id, "deepseek-v4.1-flash-1214-gsq-rco-coder") ||
             !strcmp(id, "qwen3.8-flash-next") ||
             !strcmp(id, "qwen3.8-flash-next-chat") ||
             !strcmp(id, "qwen3.8-flash-next-no-think") ||

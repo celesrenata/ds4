@@ -365,6 +365,9 @@ int ds4_engine_head_test(ds4_engine *e, const ds4_tokens *prompt);
 bool ds4_engine_is_glm_dsa(ds4_engine *e);
 bool ds4_engine_is_deepseek41(ds4_engine *e);
 bool ds4_engine_is_gsq_rco_coder(ds4_engine *e);
+/* "1017" for the expert-pruned (192) Coder family, "1214" for full-router
+ * (384-expert) GSQ-RCO Coder builds; used for server model ids and KV dirs. */
+const char *ds4_engine_gsq_rco_coder_variant(ds4_engine *e);
 const char *ds4_deepseek41_reasoning_effort_text(ds4_think_mode mode);
 int ds4_engine_first_token_test(ds4_engine *e, const ds4_tokens *prompt);
 int ds4_engine_metal_graph_test(ds4_engine *e, const ds4_tokens *prompt);

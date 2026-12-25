@@ -1675,6 +1675,8 @@ tests/test_metal_coder_experts: tests/test_metal_coder_experts.o $(CORE_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
 .PHONY: test-metal-coder-experts
 # Fixture: python3 tests/coder_expert_fixture.py CODER_DIR docs/data/coder_manifest.json LLAMA_CPP_DIR /tmp/coder_experts.fixture
+# (inventory JSON comes from gguf-tools/deepseek41_inspect_coder.py CODER_DIR -o INV.json;
+#  works for both the 1017 Coder and the 1214 GSQ-RCO layouts)
 test-metal-coder-experts: tests/test_metal_coder_experts
 	./tests/test_metal_coder_experts $${DS4_CODER_EXPERT_FIXTURE:-/tmp/coder_experts.fixture}
 	DS4_TEST_VERIFY_SCOPE=1 ./tests/test_metal_coder_experts $${DS4_CODER_EXPERT_FIXTURE:-/tmp/coder_experts.fixture}

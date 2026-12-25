@@ -3,9 +3,10 @@
  * The fixture (tests/coder_expert_fixture.py) holds six real experts per case
  * copied from the checkpoint, covering IQ1_M, IQ2_XS and IQ2_XXS for both
  * gate/up and down, plus the expected output computed with llama.cpp gguf-py
- * dequantizers. Experts sit at their real ids (0..191) inside a 192-expert
- * buffer, so the expert-count boundary is exercised. Both the single-token
- * decode path and the batched prefill path are checked.
+ * dequantizers. The expert count E comes from the fixture (192 for the 1017
+ * Coder, 384 for the 1214 GSQ-RCO); experts sit at their real ids inside an
+ * E-expert buffer, so the expert-count boundary is exercised. Both the
+ * single-token decode path and the batched prefill path are checked.
  *
  * Usage: test_metal_coder_experts FIXTURE
  */
@@ -21,7 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { D = 5120, H = 2304, SEL = 6, E = 192 };
+enum { D = 5120, H = 2304, SEL = 6 };
 static const float CLAMP = 10.0f;
 
 static void *read_exact(FILE *f, size_t n) {
@@ -51,8 +52,9 @@ int main(int argc, char **argv) {
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 2; }
     char magic[8];
-    uint32_t ncase;
-    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, "DS4CEXP2", 8) || fread(&ncase, 4, 1, f) != 1) {
+    uint32_t E, ncase;
+    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, "DS4CEXP3", 8) ||
+        fread(&E, 4, 1, f) != 1 || fread(&ncase, 4, 1, f) != 1 || E < SEL || E > 4096) {
         fprintf(stderr, "bad fixture\n");
         return 2;
     }

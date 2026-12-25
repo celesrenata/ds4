@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Real-checkpoint routed-expert fixture for tests/test_metal_coder_experts.
 
-Copies six real experts (ids 0,1,2,100,190,191 of 192) from GSQ-RCO Coder
-layers covering every gate/up and down type (IQ1_M, IQ2_XS, IQ2_XXS) and
-computes the routed-MoE output in float64 with llama.cpp gguf-py's reference
-dequantizers (independent of the Metal kernels under test).
+Copies six real experts (spread across the expert range: ids 0,1,2,N/2-1,N/2,N-1
+of N) from GSQ-RCO Coder layers covering every gate/up and down type
+(IQ1_M, IQ2_XS, IQ2_XXS) and computes the routed-MoE output in float64 with
+llama.cpp gguf-py's reference dequantizers (independent of the Metal kernels
+under test).  N is read from the inventory (192 for the 1017 Coder, 384 for
+the 1214 GSQ-RCO); the experts sit at their real ids inside an N-expert
+buffer, so the expert-count boundary is exercised.
 
 Usage: coder_expert_fixture.py CODER_DIR INVENTORY_JSON LLAMA_CPP_DIR OUT
 """
@@ -17,11 +20,23 @@ from gguf import quants  # noqa: E402
 from gguf.constants import GGMLQuantizationType as Q  # noqa: E402
 
 TYPES = {"IQ1_M": (Q.IQ1_M, 29), "IQ2_XS": (Q.IQ2_XS, 17), "IQ2_XXS": (Q.IQ2_XXS, 16)}
-SLOTS = [0, 1, 2, 100, 190, 191]
 D, H, CLAMP = 5120, 2304, 10.0
 TOKENS = [5, 40]
 J = json.load(open(INV))
 by = {t["name"]: t for t in J["tensors"]}
+
+
+def expert_count():
+    for t in J["tensors"]:
+        if t["name"].endswith("ffn_gate_inp.weight") and len(t["dims"]) == 2:
+            return t["dims"][1]
+    raise SystemExit("inventory has no ffn_gate_inp router tensor")
+
+
+N = expert_count()
+SLOTS = sorted({0, 1, 2, N // 2 - 1, N // 2, N - 1})
+if len(SLOTS) != 6:
+    raise SystemExit(f"expert count {N} cannot yield 6 distinct slots")
 
 
 def layer_for(gt, dt):
@@ -46,7 +61,7 @@ def deq(raw, ty, rows, cols):
 
 rng = np.random.default_rng(1234)
 cases = [(g, d, T) for T in TOKENS for g, d in [("IQ1_M", "IQ1_M"), ("IQ2_XS", "IQ1_M"), ("IQ2_XXS", "IQ2_XS"), ("IQ2_XS", "IQ2_XXS")]]
-blob = [b"DS4CEXP2", struct.pack("<I", len(cases))]
+blob = [b"DS4CEXP3", struct.pack("<II", N, len(cases))]
 for gt, dt, T in cases:
     il = layer_for(gt, dt)
     tg, tu, td = (by[f"blk.{il}.ffn_{k}_exps.weight"] for k in ("gate", "up", "down"))

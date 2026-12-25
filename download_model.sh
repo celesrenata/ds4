@@ -27,6 +27,19 @@ ${CODER_PFX}-00003-of-00006.gguf|19939989696
 ${CODER_PFX}-00004-of-00006.gguf|19682533472
 ${CODER_PFX}-00005-of-00006.gguf|12719198624
 ${CODER_ENGRAM}|110595290816"
+# 1214 GSQ-RCO: 5 shards, Engram and DSpark as separate top-level files.
+CODER1214_REPO="ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"
+CODER1214_REV="02631ea947c2548e52b520d72a8fe63d43804bf5"
+CODER1214_PFX="DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS"
+CODER1214_ENGRAM="DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf"
+CODER1214_DSPARK="dspark-DeepSeek-V4.1-Flash-1214-MXFP4.gguf"
+CODER1214_FILES="${CODER1214_PFX}-00001-of-00005.gguf|5779751
+${CODER1214_PFX}-00002-of-00005.gguf|39822993184
+${CODER1214_PFX}-00003-of-00005.gguf|39185697280
+${CODER1214_PFX}-00004-of-00005.gguf|38856356416
+${CODER1214_PFX}-00005-of-00005.gguf|20934862400
+${CODER1214_ENGRAM}|110595290720
+${CODER1214_DSPARK}|8506280032"
 DS4F_Q2_FILE="DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf"
 DS4F_Q4_FILE="DeepSeek-V4-Flash-Q4KExperts-F16HC-F16Compressor-F16Indexer-Q8Attn-Q8Shared-Q8Out-chat-v2-imatrix-0731.gguf"
 DS4F_MXFP4_FILE="DeepSeek-V4-Flash-MXFP4Experts-F16HC-F16Compressor-F16Indexer-Q8Attn-Q8Shared-Q8Out-chat-v2-mxfp4-0731.gguf"
@@ -80,6 +93,7 @@ Usage:
   ./download_model.sh ds4f-vision-dspark [--token TOKEN]
   ./download_model.sh ds41f-q1 [--token TOKEN]
   ./download_model.sh ds41f-gsq-rco-coder [--token TOKEN] [--dir DIR]
+  ./download_model.sh ds41f-gsq-rco-coder-1214 [--token TOKEN] [--dir DIR]
   ./download_model.sh ds41f-q2 [--token TOKEN]
   ./download_model.sh ds41f-q4 [--token TOKEN]
   ./download_model.sh ds41f-mxfp4 [--token TOKEN]
@@ -151,6 +165,13 @@ Targets:
        1-5 plus the 110.6 GB IQ4_NL Engram file, 182.7 GB total), pinned to
        one revision. Resumable; skips files of the right size; never touches
        ./ds4flash.gguf. Files go to ./deepseek-1017-coder or --dir DIR.
+
+  ds41f-gsq-rco-coder-1214
+       ISTA-DASLab DeepSeek-V4.1-Flash-1214 GSQ-RCO (384 experts, 138.8 GB
+       backbone in shards 1-5 plus the 110.6 GB IQ4_NL Engram file and the
+       8.5 GB DSpark drafter, 257.9 GB total), pinned to one revision.
+       Resumable; skips files of the right size; never touches ./ds4flash.gguf.
+       Files go to ./deepseek-1214-coder or --dir DIR.
   ds41f-q1
        DeepSeek V4.1 Flash 1017 Q1 for one 128 GB Mac. Not a direct download:
        builds from Unsloth's UD-IQ1_S (shards 2-4 plus imatrix, about 123 GB)
@@ -329,6 +350,10 @@ case "$MODEL" in
         MODEL=ds41f-gsq-rco-coder
         CODER_DIR=./deepseek-1017-coder
         ;;
+    ds41f-gsq-rco-coder-1214)
+        MODEL=ds41f-gsq-rco-coder-1214
+        CODER_DIR=./deepseek-1214-coder
+        ;;
     ds41f-q1)
         MODEL=ds41f-q1
         MODEL_FILE=$DS41_Q1_FILE
@@ -472,11 +497,22 @@ if [ -z "$TOKEN" ] && [ -s "$HOME/.cache/huggingface/token" ]; then
     TOKEN=$(cat "$HOME/.cache/huggingface/token")
 fi
 
-# ds41f-gsq-rco-coder: pinned multi-file download with size verification.
-if [ "$MODEL" = "ds41f-gsq-rco-coder" ]; then
+# ds41f-gsq-rco-coder / ds41f-gsq-rco-coder-1214: pinned multi-file download
+# with size verification.  The 1214 GSQ-RCO keeps all 384 experts, has the
+# Engram and DSpark drafter as separate top-level files, and 5 backbone shards.
+if [ "$MODEL" = "ds41f-gsq-rco-coder" ] || [ "$MODEL" = "ds41f-gsq-rco-coder-1214" ]; then
+    if [ "$MODEL" = "ds41f-gsq-rco-coder-1214" ]; then
+        CODER_REPO_=$CODER1214_REPO
+        CODER_REV_=$CODER1214_REV
+        CODER_FILES_=$CODER1214_FILES
+    else
+        CODER_REPO_=$CODER_REPO
+        CODER_REV_=$CODER_REV
+        CODER_FILES_=$CODER_FILES
+    fi
     mkdir -p "$CODER_DIR/IQ2_XXS"
     need=0
-    for e in $(printf '%s\n' "$CODER_FILES" | tr ' ' '#'); do
+    for e in $(printf '%s\n' "$CODER_FILES_" | tr ' ' '#'); do
         f=$(printf '%s' "$e" | tr '#' ' ' | cut -d'|' -f1)
         sz=$(printf '%s' "$e" | cut -d'|' -f2)
         have=0; [ -f "$CODER_DIR/$f" ] && have=$(wc -c < "$CODER_DIR/$f" | tr -d ' ')
@@ -488,7 +524,7 @@ if [ "$MODEL" = "ds41f-gsq-rco-coder" ]; then
         echo "Not enough disk space: need $need bytes plus 20 GiB reserve, have $avail." >&2
         exit 1
     fi
-    for e in $(printf '%s\n' "$CODER_FILES" | tr ' ' '#'); do
+    for e in $(printf '%s\n' "$CODER_FILES_" | tr ' ' '#'); do
         f=$(printf '%s' "$e" | tr '#' ' ' | cut -d'|' -f1)
         sz=$(printf '%s' "$e" | cut -d'|' -f2)
         have=0; [ -f "$CODER_DIR/$f" ] && have=$(wc -c < "$CODER_DIR/$f" | tr -d ' ')
@@ -497,7 +533,7 @@ if [ "$MODEL" = "ds41f-gsq-rco-coder" ]; then
             echo "$f is larger than expected ($have > $sz); refusing to overwrite." >&2
             exit 1
         fi
-        url="https://huggingface.co/$CODER_REPO/resolve/$CODER_REV/$f"
+        url="https://huggingface.co/$CODER_REPO_/resolve/$CODER_REV_/$f"
         echo "downloading $f ($have of $sz bytes present)"
         if [ -n "$TOKEN" ]; then
             curl -fL --progress-meter -C - -H "Authorization: Bearer $TOKEN" -o "$CODER_DIR/$f" "$url"
@@ -510,7 +546,7 @@ if [ "$MODEL" = "ds41f-gsq-rco-coder" ]; then
             exit 1
         fi
     done
-    echo "Coder checkpoint ready in $CODER_DIR (first shard: IQ2_XXS/...-00001-of-00006.gguf)"
+    echo "Coder checkpoint ready in $CODER_DIR (first shard: IQ2_XXS/...-00001-of-0000*.gguf)"
     exit 0
 fi
 needs_hf_download() {

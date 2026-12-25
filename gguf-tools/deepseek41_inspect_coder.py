@@ -4,7 +4,8 @@
 Reads headers only (no tensor data is loaded), validates every tensor against
 its shard, and writes a JSON manifest.  Usage:
     deepseek41_inspect_coder.py DIR [-o manifest.json]
-DIR holds IQ2_XXS/*-0000{1..5}-of-00006.gguf and the Engram GGUF (shard 6).
+DIR holds IQ2_XXS/*-of-*.gguf backbone shards (the 1017 Coder has 6 with the
+Engram as a symlinked shard 6; the 1214 GSQ-RCO has 5) and the Engram GGUF.
 """
 import glob, json, os, struct, sys
 from collections import Counter
@@ -93,15 +94,40 @@ def main():
         sys.exit(__doc__)
     root = sys.argv[1]
     out = sys.argv[sys.argv.index("-o") + 1] if "-o" in sys.argv else None
-    shards = sorted(glob.glob(os.path.join(root, "IQ2_XXS", "*-of-00006.gguf")))
-    engram = os.path.join(root, "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf")
-    files = shards + [engram]
+    # 1017 layout: IQ2_XXS/*-of-00006.gguf with the Engram as symlinked shard 6.
+    # 1214 layout: IQ2_XXS/*-of-00005.gguf with the Engram as a separate file.
+    shards = sorted(glob.glob(os.path.join(root, "IQ2_XXS", "*-of-*.gguf")))
+    if not shards:
+        raise Fail(f"no shards under {root}/IQ2_XXS")
+    # The 1017 layout's shard 6 is a symlink to the Engram file, not a shard
+    # with its own tensors; drop it from the shard list.
+    engram = None
+    for cand in (os.path.join(root, "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf"),
+                 os.path.join(root, "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf")):
+        if os.path.isfile(cand):
+            engram = cand
+            break
+    if engram is None:
+        for p in shards:
+            if os.path.islink(p) and "Engram" in os.path.basename(os.path.realpath(p)):
+                engram = os.path.realpath(p)
+                break
+    backbone = []
+    for p in shards:
+        if engram and os.path.realpath(p) == engram:
+            continue
+        backbone.append(p)
+    if engram is None:
+        raise Fail(f"no Engram GGUF found under {root}")
+    files = backbone + [engram]
     for p in files:
         if not os.path.isfile(p):
             raise Fail(f"missing shard file {p}")
-    kv0, _, _, _, _ = parse(shards[0])
-    if len(shards) != 5 or kv0.get("split.count") != 6:
-        raise Fail(f"expected 5 backbone shards + Engram as shard 6 (split.count={kv0.get('split.count')}, found {len(shards)})")
+    kv0, _, _, _, _ = parse(backbone[0])
+    n_shards = int(backbone[0].rsplit("-of-", 1)[1].split(".")[0])
+    if len(backbone) != n_shards or kv0.get("split.count") != n_shards:
+        raise Fail(f"expected {n_shards} backbone shards + Engram "
+                   f"(split.count={kv0.get('split.count')}, found {len(backbone)})")
     manifest = {"arch": kv0.get("general.architecture"), "shards": [], "tensors": []}
     seen = set()
     for idx, p in enumerate(files):
